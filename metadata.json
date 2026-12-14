@@ -1,0 +1,6 @@
+{
+  "name": "Harmonic Neck — Dynamic Guitar Soloing & Chord Studio",
+  "description": "Interactive 12-key guitar fretboard visualizer, triad-pair and arpeggio soloing mapper, backing synth, MP3 chromagram chord analyzer, and YouTube sync studio.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

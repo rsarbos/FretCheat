@@ -44,8 +44,7 @@ export const HAS_LIVE_STRIPE_LINK = Boolean(
   STRIPE_CONFIG.monthlyUrl || STRIPE_CONFIG.annualUrl
 );
 
-// Set to false whenever you want to re-enable the Pro paywall gate with your live Stripe link
-export const ALL_FEATURES_UNLOCKED = true;
+export const ALL_FEATURES_UNLOCKED = false;
 
 const PRO_STORAGE_KEY = 'hn_pro_unlocked_v1';
 

@@ -61,7 +61,13 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
   onClose,
   onPreviewUnlock,
 }) => {
-  const [billingPlan, setBillingPlan] = useState<'monthly' | 'annual'>('monthly');
+  const [billingPlan, setBillingPlan] = useState<'monthly' | 'annual'>(() =>
+    STRIPE_CONFIG.monthlyUrl ? 'monthly' : STRIPE_CONFIG.annualUrl ? 'annual' : 'monthly'
+  );
+  const [user, setUser] = useState<import('firebase/auth').User | null>(null);
+  const [isAuthReady, setIsAuthReady] = useState(false);
+  const [isStartingCheckout, setIsStartingCheckout] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -72,13 +78,77 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
     return () => document.removeEventListener('keydown', onKey);
   }, [isOpen, onClose]);
 
+  useEffect(() => {
+    if (!isOpen || !HAS_LIVE_STRIPE_LINK) {
+      setIsAuthReady(false);
+      return;
+    }
+    setIsAuthReady(false);
+    let isCancelled = false;
+    let unsubscribe: (() => void) | undefined;
+
+    void Promise.all([import('firebase/auth'), import('../config/firebase')])
+      .then(([{ onAuthStateChanged }, { firebaseAuth }]) => {
+        if (isCancelled) return;
+        unsubscribe = onAuthStateChanged(
+          firebaseAuth,
+          (currentUser) => {
+            setUser(currentUser);
+            setIsAuthReady(true);
+          },
+          (error) => {
+            setAuthError(`Could not load Google account status: ${error.message}`);
+            setIsAuthReady(true);
+          }
+        );
+      })
+      .catch((error: unknown) => {
+        if (isCancelled) return;
+        setAuthError(
+          `Could not load Google sign-in: ${error instanceof Error ? error.message : 'Please try again.'}`
+        );
+        setIsAuthReady(true);
+      });
+
+    return () => {
+      isCancelled = true;
+      unsubscribe?.();
+    };
+  }, [isOpen]);
+
   if (typeof document === 'undefined') return null;
 
   const copy = REASON_HEADLINES[reason] ?? REASON_HEADLINES.upgrade;
   const activeStripeUrl =
     billingPlan === 'annual'
-      ? STRIPE_CONFIG.annualUrl ?? STRIPE_CONFIG.monthlyUrl
-      : STRIPE_CONFIG.monthlyUrl ?? STRIPE_CONFIG.annualUrl;
+      ? STRIPE_CONFIG.annualUrl
+      : STRIPE_CONFIG.monthlyUrl;
+
+  const handleCheckout = async () => {
+    if (!activeStripeUrl) return;
+    setIsStartingCheckout(true);
+    setAuthError(null);
+    try {
+      const [{ signInWithPopup }, { firebaseAuth, googleAuthProvider }] = await Promise.all([
+        import('firebase/auth'),
+        import('../config/firebase'),
+      ]);
+      const checkoutUser =
+        firebaseAuth.currentUser ??
+        (await signInWithPopup(firebaseAuth, googleAuthProvider)).user;
+      setUser(checkoutUser);
+      const checkoutUrl = new URL(activeStripeUrl);
+      if (checkoutUser.email) {
+        checkoutUrl.searchParams.set('prefilled_email', checkoutUser.email);
+      }
+      window.location.assign(checkoutUrl.toString());
+    } catch (error) {
+      setAuthError(
+        `Google sign-in failed: ${error instanceof Error ? error.message : 'Please try again.'}`
+      );
+      setIsStartingCheckout(false);
+    }
+  };
 
   return createPortal(
     <AnimatePresence>
@@ -141,7 +211,8 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setBillingPlan('monthly')}
-                  className={`rounded-2xl p-3.5 text-left border transition-all cursor-pointer ${
+                  disabled={HAS_LIVE_STRIPE_LINK && !STRIPE_CONFIG.monthlyUrl}
+                  className={`rounded-2xl p-3.5 text-left border transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
                     billingPlan === 'monthly'
                       ? 'bg-white/10 border-[#2EFF66] ring-1 ring-[#2EFF66]/60'
                       : 'bg-white/[0.03] border-white/10 hover:border-white/25'
@@ -162,7 +233,8 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setBillingPlan('annual')}
-                  className={`rounded-2xl p-3.5 text-left border transition-all cursor-pointer relative ${
+                  disabled={HAS_LIVE_STRIPE_LINK && !STRIPE_CONFIG.annualUrl}
+                  className={`rounded-2xl p-3.5 text-left border transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 relative ${
                     billingPlan === 'annual'
                       ? 'bg-white/10 border-[#2EFF66] ring-1 ring-[#2EFF66]/60'
                       : 'bg-white/[0.03] border-white/10 hover:border-white/25'
@@ -199,21 +271,40 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
               {/* Primary Stripe Checkout Action */}
               <div className="space-y-2.5 pt-1">
                 {activeStripeUrl ? (
-                  <a
-                    href={activeStripeUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-[#2EFF66] text-[#181A20] hover:brightness-95 text-sm font-bold shadow-[0_10px_28px_rgba(46,255,102,0.35)] transition-all"
-                  >
-                    <Sparkles size={15} />
-                    <span>
-                      Unlock Pro Now ·{' '}
-                      {billingPlan === 'annual'
-                        ? `${STRIPE_CONFIG.annualPriceLabel}/yr`
-                        : `${STRIPE_CONFIG.monthlyPriceLabel}/mo`}
-                    </span>
-                    <ArrowUpRight size={15} />
-                  </a>
+                  <div className="space-y-2">
+                    <p className="text-[11px] text-center text-[#B8BCB8]">
+                      Free play stays account-free. Create or sign in with Google to continue to checkout.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleCheckout}
+                      disabled={isStartingCheckout || !isAuthReady}
+                      className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-[#2EFF66] text-[#181A20] hover:brightness-95 disabled:opacity-70 text-sm font-bold shadow-[0_10px_28px_rgba(46,255,102,0.35)] transition-all cursor-pointer disabled:cursor-wait"
+                    >
+                      <span className="w-5 h-5 rounded-full bg-white text-[#4285F4] font-bold flex items-center justify-center">
+                        G
+                      </span>
+                      <span>
+                        {isStartingCheckout
+                          ? 'Connecting to Google…'
+                          : !isAuthReady
+                            ? 'Preparing Google sign-in…'
+                          : user
+                            ? `Continue to checkout · ${billingPlan === 'annual' ? `${STRIPE_CONFIG.annualPriceLabel}/yr` : `${STRIPE_CONFIG.monthlyPriceLabel}/mo`}`
+                            : `Create account with Google · ${billingPlan === 'annual' ? `${STRIPE_CONFIG.annualPriceLabel}/yr` : `${STRIPE_CONFIG.monthlyPriceLabel}/mo`}`}
+                      </span>
+                      {isAuthReady && !isStartingCheckout && <ArrowUpRight size={15} />}
+                    </button>
+                    {authError && (
+                      <p role="alert" className="text-[11px] text-center text-red-300 leading-snug">
+                        {authError}
+                      </p>
+                    )}
+                  </div>
+                ) : HAS_LIVE_STRIPE_LINK ? (
+                  <p role="status" className="text-xs text-center text-[#B8BCB8]">
+                    Checkout for the {billingPlan} plan is not configured yet.
+                  </p>
                 ) : (
                   <div className="space-y-2">
                     <button

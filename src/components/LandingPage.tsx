@@ -1374,16 +1374,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 >
                   Pro Unlocked — Open Studio
                 </button>
-              ) : STRIPE_CONFIG.monthlyUrl ? (
-                <a
-                  href={STRIPE_CONFIG.monthlyUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="relative mt-7 w-full inline-flex items-center justify-center gap-2 py-3 rounded-2xl bg-[#2EFF66] text-[#181A20] hover:brightness-95 text-xs font-bold shadow-[0_8px_24px_rgba(46,255,102,0.35)] transition-all"
-                >
-                  <span>Go Pro — {STRIPE_CONFIG.monthlyPriceLabel}/mo</span>
-                  <ArrowUpRight size={14} />
-                </a>
               ) : (
                 <button
                   type="button"

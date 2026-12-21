@@ -33,7 +33,7 @@ export function sanitizeCheckoutUrl(raw: string): string | null {
 export const STRIPE_CONFIG = {
   monthlyUrl: sanitizeCheckoutUrl(RAW_MONTHLY_LINK),
   annualUrl: sanitizeCheckoutUrl(RAW_ANNUAL_LINK),
-  monthlyPriceLabel: '$4.99',
+  monthlyPriceLabel: '$6.99',
   monthlyCadence: '/mo',
   annualPriceLabel: '$39',
   annualCadence: '/yr',

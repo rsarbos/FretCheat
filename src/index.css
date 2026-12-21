@@ -64,3 +64,52 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Vector Print-Ready PDF Output for Visual Fret-Path Posters */
+@page {
+  size: portrait;
+  margin: 0;
+}
+
+@media print {
+  html, body {
+    background: #FFFFFF !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .print\:hidden {
+    display: none !important;
+  }
+
+  .fretpath-print-root {
+    position: fixed !important;
+    inset: 0 !important;
+    max-width: none !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    background: #FFFFFF !important;
+  }
+
+  .fretpath-print-root svg {
+    width: auto !important;
+    height: 100% !important;
+    max-width: 100vw !important;
+    max-height: 100vh !important;
+  }
+
+  [data-ui-only="true"] {
+    display: none !important;
+  }
+}

@@ -9,6 +9,7 @@ import {
   Maximize2,
   Eye,
   Repeat,
+  FileDown,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { TheoryLickCard, ToneRole } from '../types/music';
@@ -34,6 +35,7 @@ interface TheoryTabCardProps {
   onPreviewStep: (idx: number | null) => void;
   showOnFretboard: boolean;
   onToggleShowOnFretboard: (v: boolean) => void;
+  onExportCheatSheet?: () => void;
 }
 
 const ROLE_COLOR: Record<ToneRole, string> = {
@@ -61,6 +63,7 @@ export const TheoryTabCard: React.FC<TheoryTabCardProps> = ({
   onPreviewStep,
   showOnFretboard,
   onToggleShowOnFretboard,
+  onExportCheatSheet,
 }) => {
   const [dockedToNeck, setDockedToNeck] = useState(false);
 
@@ -239,6 +242,17 @@ export const TheoryTabCard: React.FC<TheoryTabCardProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {onExportCheatSheet && (
+                    <button
+                      type="button"
+                      onClick={onExportCheatSheet}
+                      title="Convert this lick into a downloadable Visual Fret-Path poster"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[#F7F3EA] text-[#1D3549] hover:bg-[#EDE6D8] border border-[#C9C2B5] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <FileDown size={13} className="text-[#C85A32]" />
+                      <span>Export Cheat Sheet</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={onGenerateNewLick}

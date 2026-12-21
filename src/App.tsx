@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Play, Pause, Compass, ArrowLeft, Activity, Sparkles } from 'lucide-react';
+import { Play, Pause, Compass, ArrowLeft, Activity, Sparkles, FileDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   AudioSourceTab,
@@ -46,6 +46,59 @@ import { ChromaticTunerModal } from './components/ChromaticTunerModal';
 import { FretCheatLogo } from './components/FretCheatLogo';
 import { PaywallModal } from './components/PaywallModal';
 import { LandingPage } from './components/LandingPage';
+import { CheatSheetPage } from './components/CheatSheetPage';
+import { FretPathSheet } from './types/fretPath';
+import {
+  buildSheetFromStudio,
+  consumeTransferredSheet,
+  saveTransferredSheet,
+} from './engine/fretPathAdapter';
+import { SoftSignupModal, SoftSignupReason } from './components/SoftSignupModal';
+import { supabase } from './lib/supabase';
+import { trackAnalytics } from './lib/analytics';
+
+type AppRoute = 'home' | 'studio' | 'cheatsheet' | 'auth-callback';
+
+function parseInitialRoute(): AppRoute {
+  if (typeof window === 'undefined') return 'home';
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/cheatsheet') return 'cheatsheet';
+  if (path === '/studio') return 'studio';
+  if (path === '/auth/callback') return 'auth-callback';
+  return 'home';
+}
+
+const KEY_PARAM_MAP: Record<string, PitchClass> = {
+  C: 0,
+  'C#': 1,
+  DB: 1,
+  D: 2,
+  'D#': 3,
+  EB: 3,
+  E: 4,
+  F: 5,
+  'F#': 6,
+  GB: 6,
+  G: 7,
+  'G#': 8,
+  AB: 8,
+  A: 9,
+  'A#': 10,
+  BB: 10,
+  B: 11,
+};
+
+function parseStudioQueryConcept(raw: string | null): SoloConceptId | null {
+  if (!raw) return null;
+  const normalized = raw.toLowerCase().trim();
+  if (normalized === 'minor-pentatonic' || normalized === 'pentatonic') {
+    return 'minor_major_pentatonic';
+  }
+  const found = SOLO_CONCEPT_OPTIONS.find(
+    (c) => c.id === raw || c.id.replace(/_/g, '-') === normalized
+  );
+  return found ? found.id : null;
+}
 
 export default function App() {
   // Core harmonic & fretboard state (default Key of A, 12-Bar Blues, Mixolydian Triad Pairs)
@@ -74,7 +127,11 @@ export default function App() {
   const [ytBar1Offset, setYtBar1Offset] = useState(0);
 
   // Landing -> Studio popup visibility + modal, lick playback, tour, tuner & lateral sidebar state
-  const [studioOpen, setStudioOpen] = useState(false);
+  const [route, setRoute] = useState<AppRoute>(() => parseInitialRoute());
+  const [cheatsheetDraft, setCheatsheetDraft] = useState<FretPathSheet | null>(() =>
+    consumeTransferredSheet()
+  );
+  const [studioOpen, setStudioOpen] = useState(() => parseInitialRoute() === 'studio');
   const [lickPopupOpen, setLickPopupOpen] = useState(false);
   const [lickVariation, setLickVariation] = useState(0);
   const [lickPlaying, setLickPlaying] = useState(false);
@@ -88,6 +145,8 @@ export default function App() {
   const [synthStems, setSynthStems] = useState<SynthStemLevels>({ ...DEFAULT_SYNTH_STEMS });
   const [isPro, setIsPro] = useState<boolean>(() => readProUnlocked());
   const [paywallReason, setPaywallReason] = useState<PaywallTriggerReason | null>(null);
+  const [softSignupReason, setSoftSignupReason] = useState<SoftSignupReason | null>(null);
+  const [studioToast, setStudioToast] = useState<string | null>(null);
 
   // Sequencer & lick cancel references
   const sequencerRef = useRef<BackingTrackSequencer | null>(null);
@@ -423,6 +482,188 @@ export default function App() {
     }
   };
 
+  // Sync URL navigation cleanly across /, /studio, and /cheatsheet
+  const navigateTo = useCallback((nextRoute: AppRoute, push = true) => {
+    setRoute(nextRoute);
+    setStudioOpen(nextRoute === 'studio');
+    if (nextRoute === 'studio') trackAnalytics('studio_opened');
+    if (push && typeof window !== 'undefined') {
+      const targetPath =
+        nextRoute === 'home'
+          ? '/'
+          : nextRoute === 'auth-callback'
+            ? '/auth/callback'
+            : `/${nextRoute}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseInitialRoute();
+      setRoute(parsed);
+      setStudioOpen(parsed === 'studio');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    const metadata =
+      route === 'studio'
+        ? {
+            title: 'FretCheat Studio — Live Chord-Tone Fretboard',
+            description: 'Open the live guitar studio with realtime chord detection, lick paths, synth stems, and no account required.',
+            url: 'https://www.fretcheat.app/studio',
+          }
+        : route === 'cheatsheet'
+          ? {
+              title: 'FretCheat Cheat Sheet — Printable Fret-Path Poster',
+              description: 'Create, preview, export, and print exact guitar fret-path cheat sheets.',
+              url: 'https://www.fretcheat.app/cheatsheet',
+            }
+          : {
+              title: 'FretCheat — See Chord Tones Across the Fretboard',
+              description: 'Practice guitar with real-time chord detection, exact chord-tone fretboard maps, backing stems, lick paths, and printable fret-path cheat sheets.',
+              url: 'https://www.fretcheat.app/',
+            };
+    document.title = metadata.title;
+    const ensureMeta = (selector: string, attr: 'name' | 'property', value: string) => {
+      let element = document.head.querySelector(selector) as HTMLMetaElement | null;
+      if (!element) {
+        element = document.createElement('meta');
+        element.setAttribute(attr, value);
+        document.head.appendChild(element);
+      }
+      return element;
+    };
+    ensureMeta('meta[name="description"]', 'name', 'description').setAttribute('content', metadata.description);
+    let canonical = document.head.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+    if (!canonical) {
+      canonical = document.createElement('link');
+      canonical.rel = 'canonical';
+      document.head.appendChild(canonical);
+    }
+    canonical.href = metadata.url;
+    ensureMeta('meta[property="og:title"]', 'property', 'og:title').setAttribute('content', metadata.title);
+    ensureMeta('meta[property="og:description"]', 'property', 'og:description').setAttribute('content', metadata.description);
+    ensureMeta('meta[property="og:url"]', 'property', 'og:url').setAttribute('content', metadata.url);
+  }, [route]);
+
+  useEffect(() => {
+    if (route !== 'auth-callback' || !supabase) return;
+    const code = new URLSearchParams(window.location.search).get('code');
+    if (!code) {
+      navigateTo('home');
+      return;
+    }
+    supabase.auth
+      .exchangeCodeForSession(code)
+      .then(({ error }) => {
+        if (error) throw error;
+        trackAnalytics('signup_completed');
+        const returnTo =
+          window.localStorage.getItem('fretcheat_auth_return_to') || '/studio';
+        window.localStorage.removeItem('fretcheat_auth_return_to');
+        window.history.replaceState({}, '', returnTo);
+        const nextRoute = parseInitialRoute();
+        setRoute(nextRoute);
+        setStudioOpen(nextRoute === 'studio');
+      })
+      .catch(() => navigateTo('home'));
+  }, [route, navigateTo]);
+
+  // Hydrate /studio?key=E&concept=minor-pentatonic&bpm=92 (e.g. from poster QR scans)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (parseInitialRoute() === 'studio' && params.toString() === '') {
+      try {
+        const draft = JSON.parse(window.localStorage.getItem('fretcheat_studio_draft') ?? 'null');
+        if (draft && typeof draft.keyRoot === 'number') setKeyRoot(draft.keyRoot);
+        if (draft?.soloConcept) setSoloConcept(draft.soloConcept);
+        if (typeof draft?.bpm === 'number') setBpm(draft.bpm);
+        if (draft?.stringSet) setStringSet(draft.stringSet);
+        if (typeof draft?.fretMax === 'number') setFretMax(draft.fretMax);
+      } catch {
+        // Ignore malformed draft data.
+      }
+    }
+    const keyParam = params.get('key');
+    const conceptParam = params.get('concept');
+    const bpmParam = params.get('bpm');
+    const stringSetParam = params.get('stringSet');
+    if (keyParam) {
+      const pc = KEY_PARAM_MAP[keyParam.trim().toUpperCase().replace('♯', '#').replace('♭', 'B')];
+      if (pc !== undefined) setKeyRoot(pc);
+    }
+    const conceptMatch = parseStudioQueryConcept(conceptParam);
+    if (conceptMatch) setSoloConcept(conceptMatch);
+    if (bpmParam) {
+      const n = Number(bpmParam);
+      if (Number.isFinite(n) && n >= 40 && n <= 220) setBpm(Math.round(n));
+    }
+    const validStringSets: StringSetFilter[] = ['all', '1-3', '2-4', '3-5', '4-6', 'caged'];
+    if (stringSetParam && validStringSets.includes(stringSetParam as StringSetFilter)) {
+      setStringSet(stringSetParam as StringSetFilter);
+    }
+  }, []);
+
+  const handleShareStudio = useCallback(async () => {
+    const keyName = Object.entries(KEY_PARAM_MAP).find(([, value]) => value === keyRoot)?.[0] ?? 'A';
+    const params = new URLSearchParams({
+      key: keyName,
+      concept: soloConcept,
+      bpm: String(bpm),
+      stringSet,
+    });
+    const shareUrl = `${window.location.origin}/studio?${params.toString()}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setStudioToast('Studio link copied');
+      trackAnalytics('share_link_copied');
+    } catch {
+      setStudioToast('Could not copy the studio link');
+    }
+  }, [keyRoot, soloConcept, bpm, stringSet]);
+
+  useEffect(() => {
+    if (!studioToast) return;
+    const timer = window.setTimeout(() => setStudioToast(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [studioToast]);
+
+  useEffect(() => {
+    if (!studioOpen) return;
+    const draft = { keyRoot, soloConcept, bpm, stringSet, fretMax };
+    try {
+      window.localStorage.setItem('fretcheat_studio_draft', JSON.stringify(draft));
+    } catch {
+      // Draft persistence is best-effort.
+    }
+  }, [studioOpen, keyRoot, soloConcept, bpm, stringSet, fretMax]);
+
+  useEffect(() => {
+    if (!studioOpen || !supabase) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!cancelled && data.session) return;
+      const dismissedAt = Number(window.localStorage.getItem('fretcheat_signup_dismissed_at') ?? '0');
+      if (Date.now() - dismissedAt < 7 * 24 * 60 * 60 * 1000) return;
+      timer = window.setTimeout(() => {
+        setSoftSignupReason('save-sheet');
+        trackAnalytics('signup_modal_shown');
+      }, 180_000);
+    });
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [studioOpen]);
+
   const handleCloseStudio = useCallback(() => {
     if (synthPlaying) {
       sequencerRef.current?.stop();
@@ -434,14 +675,56 @@ export default function App() {
     setAudioDrawerOpen(false);
     setTourOpen(false);
     setTunerOpen(false);
-    setStudioOpen(false);
-  }, [synthPlaying, stopLickPlayback]);
+    navigateTo('home');
+  }, [synthPlaying, stopLickPlayback, navigateTo]);
+
+  const handleExportCheatSheet = useCallback(() => {
+    if (synthPlaying) {
+      sequencerRef.current?.stop();
+      setSynthPlaying(false);
+    }
+    stopLickPlayback();
+    setLickPopupOpen(false);
+    const generated = buildSheetFromStudio({
+      keyRoot,
+      activeChord,
+      soloConcept,
+      conceptTitle: activeConceptObj.name,
+      bpm,
+      card: theoryLickCard,
+    });
+    saveTransferredSheet(generated);
+    setCheatsheetDraft(generated);
+    trackAnalytics('cheatsheet_exported');
+    navigateTo('cheatsheet');
+  }, [
+    synthPlaying,
+    stopLickPlayback,
+    keyRoot,
+    activeChord,
+    soloConcept,
+    activeConceptObj.name,
+    bpm,
+    theoryLickCard,
+    navigateTo,
+  ]);
+
+  if (route === 'cheatsheet') {
+    return (
+      <CheatSheetPage
+        initialSheet={cheatsheetDraft}
+        onNavigateHome={() => navigateTo('home')}
+        onOpenStudio={() => navigateTo('studio')}
+      />
+    );
+  }
 
   return (
     <>
       {/* Main Landing Page */}
       <LandingPage
-        onStartPlaying={() => setStudioOpen(true)}
+        onStartPlaying={() => navigateTo('studio')}
+        onOpenCheatSheet={() => navigateTo('cheatsheet')}
         onOpenProUpgrade={() => setPaywallReason('upgrade')}
         isPro={isPro}
       />
@@ -531,6 +814,24 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    onClick={handleExportCheatSheet}
+                    title="Convert active Lick & Neck Path into a downloadable Visual Fret-Path poster"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-[#F7F3EA] hover:bg-[#EDE6D8] text-[#1D3549] border border-[#C9C2B5] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <FileDown size={13} className="text-[#C85A32]" />
+                    <span className="hidden lg:inline">Export Cheat Sheet</span>
+                    <span className="lg:hidden">Cheat Sheet</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleShareStudio}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/80 hover:bg-[#E2E2DC] text-[#424240] border border-black/[0.08] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Compass size={13} />
+                    <span>Share</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setTunerOpen(true)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#181A20] hover:bg-[#2C2F38] text-[#2EFF66] border border-black/[0.08] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
@@ -544,7 +845,7 @@ export default function App() {
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#2EFF66] hover:brightness-95 text-[#181A20] text-xs font-bold shadow-[0_4px_16px_rgba(46,255,102,0.35)] transition-all cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Sparkles size={12} />
-                      <span>Pro $4.99</span>
+                      <span>Pro $6.99</span>
                     </button>
                   ) : (
                     <span className="hidden lg:inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#181A20]/10 text-[#181A20] text-[11px] font-bold whitespace-nowrap shrink-0">
@@ -750,6 +1051,7 @@ export default function App() {
         onPreviewStep={(idx) => setActiveLickStepIdx(idx)}
         showOnFretboard={showLickOnFretboard}
         onToggleShowOnFretboard={setShowLickOnFretboard}
+        onExportCheatSheet={handleExportCheatSheet}
       />
 
       {/* Opera-style Expandable Lateral Right Audio Bar */}
@@ -807,6 +1109,27 @@ export default function App() {
           setIsPro(true);
         }}
       />
+      <SoftSignupModal
+        isOpen={softSignupReason !== null}
+        reason={softSignupReason ?? 'save-sheet'}
+        onClose={() => {
+          window.localStorage.setItem('fretcheat_signup_dismissed_at', String(Date.now()));
+          setSoftSignupReason(null);
+        }}
+        onAuthenticated={() => {
+          trackAnalytics('signup_completed');
+          setSoftSignupReason(null);
+        }}
+      />
+      {studioToast && (
+        <button
+          type="button"
+          onClick={() => setStudioToast(null)}
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[10040] rounded-full bg-[#181A20] px-4 py-2 text-xs font-semibold text-white shadow-xl"
+        >
+          {studioToast}
+        </button>
+      )}
     </>
   );
 }

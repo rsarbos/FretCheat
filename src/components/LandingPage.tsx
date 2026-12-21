@@ -35,6 +35,7 @@ gsap.registerPlugin(ScrollTrigger);
 
 interface LandingPageProps {
   onStartPlaying: () => void;
+  onOpenCheatSheet?: () => void;
   onOpenProUpgrade?: () => void;
   isPro?: boolean;
 }
@@ -125,6 +126,7 @@ const PREVIEW_DOTS: Array<{
 
 export const LandingPage: React.FC<LandingPageProps> = ({
   onStartPlaying,
+  onOpenCheatSheet,
   onOpenProUpgrade,
   isPro = false,
 }) => {
@@ -134,6 +136,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [tunerNote, setTunerNote] = useState('A');
   const [tunerCents, setTunerCents] = useState(0);
   const [tunerStrId, setTunerStrId] = useState<string | null>('s5');
+  const [demoVideoError, setDemoVideoError] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   const handlePreviewTunerString = (str: TunerStringDef) => {
@@ -607,6 +610,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <a href="#faq" className="hover:text-[#181A20] transition-colors whitespace-nowrap shrink-0">
               FAQ
             </a>
+            {onOpenCheatSheet && (
+              <button
+                type="button"
+                onClick={onOpenCheatSheet}
+                className="hover:text-[#C85A32] transition-colors whitespace-nowrap shrink-0 cursor-pointer font-semibold"
+              >
+                Cheat Sheet
+              </button>
+            )}
           </nav>
 
           {/* Zone 3: Single Primary Action */}
@@ -632,17 +644,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
             <h1 className="text-[clamp(2.2rem,4.7vw,3.9rem)] font-bold tracking-tight leading-[1.06] text-balance">
               <span className="hero-line-1 block text-[#7A7A76] font-semibold">
-                Pro Guitarists will hate us for this,
+                Stop Playing the Same Pentatonic Box.
               </span>
               <span className="hero-line-2 block mt-2 font-hand-script font-bold text-[clamp(2.85rem,6.4vw,5.1rem)] tracking-normal text-[#181A20] leading-[0.98]">
-                but{' '}
                 <span className="relative inline-block px-2.5 -rotate-1">
-                  {/* Vivid #2EFF66 marker highlighter stroke */}
                   <span
                     aria-hidden="true"
                     className="hero-highlighter absolute -inset-x-1.5 top-[18%] bottom-[6%] -z-10 rounded-[16px_8px_18px_10px] bg-[#2EFF66] -skew-x-6 shadow-[0_8px_28px_rgba(46,255,102,0.45)]"
                   />
-                  <span className="relative z-10">the show must go on!</span>
+                  <span className="relative z-10">See the Exact Chord Tones Over Any Track.</span>
                 </span>
               </span>
             </h1>
@@ -652,18 +662,56 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </p>
 
             <div className="hero-cta-group mt-7 flex flex-col items-center gap-3">
-              <button
-                type="button"
-                onClick={onStartPlaying}
-                className="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-[#181A20] text-white hover:bg-[#2A2D37] text-sm font-semibold transition-all duration-200 cursor-pointer shadow-[0_14px_34px_rgba(24,26,32,0.22)] hover:-translate-y-0.5 hover:shadow-[0_18px_38px_rgba(46,255,102,0.22)] active:translate-y-0"
-              >
-                <Play size={15} fill="currentColor" />
-                <span>Start Playing</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={onStartPlaying}
+                  className="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-[#181A20] text-white hover:bg-[#2A2D37] text-sm font-semibold transition-all duration-200 cursor-pointer shadow-[0_14px_34px_rgba(24,26,32,0.22)] hover:-translate-y-0.5 hover:shadow-[0_18px_38px_rgba(46,255,102,0.22)] active:translate-y-0"
+                >
+                  <Play size={15} fill="currentColor" />
+                  <span>Start Playing</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => document.getElementById('hero-demo')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                  className="inline-flex items-center gap-2 px-7 py-3.5 rounded-2xl border border-black/15 bg-white/55 text-[#181A20] hover:bg-white text-sm font-semibold transition-all cursor-pointer"
+                >
+                  <Play size={15} />
+                  <span>Watch 25s Demo</span>
+                </button>
+              </div>
               <span className="text-xs font-medium text-[#686864]">
                 No account required · Opens the live studio instantly
               </span>
             </div>
+          </div>
+
+          <div id="hero-demo" className="mt-10 max-w-[860px] mx-auto">
+            {demoVideoError ? (
+              <div className="rounded-3xl border border-white/70 bg-[#151923] px-6 py-14 text-center text-[#E7EBF0] shadow-[0_24px_70px_rgba(0,0,0,0.18)]">
+                <div className="text-sm font-bold">25s Live Studio Demo — Drop /public/media/fretcheat-demo.mp4</div>
+                <div className="mt-2 text-xs text-[#AAB2BE]">Real guitar over A7 Mixolydian Triad Pairs + 4-Stem Lead Mute</div>
+              </div>
+            ) : (
+              <div className="relative overflow-hidden rounded-3xl border border-white/70 bg-[#151923] shadow-[0_24px_70px_rgba(0,0,0,0.18)]">
+                <video
+                  className="block w-full aspect-video object-cover"
+                  src="/media/fretcheat-demo.mp4"
+                  poster="/media/fretcheat-demo-poster.jpg"
+                  preload="metadata"
+                  controls
+                  onError={() => setDemoVideoError(true)}
+                />
+                <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 text-center">
+                  <span className="inline-flex rounded-full bg-black/72 px-4 py-2 text-xs font-bold text-white backdrop-blur">
+                    Play with Sound · 0:25
+                  </span>
+                </div>
+                <p className="px-4 py-3 text-center text-xs text-[#8F98A6] bg-[#151923]">
+                  Real guitar over A7 Mixolydian Triad Pairs + 4-Stem Lead Mute
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Hero Browser-Frame Interactive App Preview */}
@@ -938,7 +986,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               What It Does
             </p>
             <h2 className="text-3xl md:text-5xl font-bold tracking-tight text-[#181A20] leading-[1.08] text-balance">
-              Everything you need.
+              <span className="block">Everything You Need.</span>
               <span className="block font-hand-script font-bold text-4xl md:text-6xl tracking-normal text-[#181A20] -rotate-1 mt-1">
                 Nothing You Don&apos;t
               </span>
@@ -1273,7 +1321,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Simple Pricing
             </p>
             <h2 className="text-3xl md:text-5xl font-bold tracking-tight text-[#181A20] leading-[1.08] text-balance">
-              Less than a pack of strings.
+              <span className="block">Less Than a Pack of Strings.</span>
               <span className="block font-hand-script font-bold text-4xl md:text-6xl tracking-normal text-[#181A20] -rotate-1 mt-1">
                 Play Anytime.
               </span>
@@ -1395,7 +1443,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               FAQ
             </p>
             <h2 className="text-3xl md:text-5xl font-bold tracking-tight text-[#181A20] leading-[1.08] text-balance">
-              Have Questions?
+              <span className="block">Have Questions?</span>
               <span className="block font-hand-script font-bold text-4xl md:text-6xl tracking-normal text-[#181A20] -rotate-1 mt-1">
                 We&apos;ve Got Answers.
               </span>
@@ -1463,7 +1511,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* 6. FINAL CTA */}
         <section className="final-cta-section max-w-[900px] mx-auto px-6 py-20 text-center">
           <h2 className="text-3xl md:text-5xl font-bold tracking-tight text-[#181A20] leading-[1.1] text-balance">
-            <span className="final-cta-line-1 block">Stop guessing confusing concepts.</span>
+            <span className="final-cta-line-1 block">Stop Guessing Confusing Concepts.</span>
             <span className="final-cta-line-2 block font-hand-script font-bold text-4xl md:text-6xl tracking-normal text-[#181A20] -rotate-1 mt-2">
               <span className="relative inline-block px-2">
                 <span
@@ -1514,6 +1562,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <a href="#faq" className="hover:text-[#181A20] transition-colors">
               FAQ
             </a>
+            {onOpenCheatSheet && (
+              <button
+                type="button"
+                onClick={onOpenCheatSheet}
+                className="hover:text-[#C85A32] transition-colors cursor-pointer font-semibold"
+              >
+                Cheat Sheet
+              </button>
+            )}
             <a
               href="mailto:hello@fretcheat.app"
               className="hover:text-[#181A20] transition-colors font-medium text-[#181A20]"

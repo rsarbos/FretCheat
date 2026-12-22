@@ -4,9 +4,13 @@ import Stripe from 'stripe';
 import { createClient } from '@supabase/supabase-js';
 import path from 'path';
 import fs from 'fs';
+import { createServer } from 'node:http';
+import { createServer as createViteServer } from 'vite';
+import { registerYouTubeAnalysisRoute } from './server/youtubeAnalysis.js';
 
 const app = express();
-const port = Number(process.env.PORT || 3001);
+const isDev = process.argv.includes('--dev');
+const port = Number(process.env.PORT || (isDev ? 3000 : 3001));
 const appUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || 'https://www.fretcheat.app').replace(/\/+$/, '');
 
 const stripe = process.env.STRIPE_SECRET_KEY
@@ -132,7 +136,8 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
   }
 });
 
-app.use(express.json());
+app.use(express.json({ limit: '16kb' }));
+registerYouTubeAnalysisRoute(app);
 
 app.post('/api/stripe/checkout', async (req, res) => {
   const user = await authenticatedUser(req, res);
@@ -224,13 +229,40 @@ app.post('/api/stripe/portal', async (req, res) => {
 });
 
 const distDir = path.resolve(process.cwd(), 'dist');
-if (fs.existsSync(distDir)) {
-  app.use(express.static(distDir));
-  app.get('*splat', (_req, res) => {
-    res.sendFile(path.join(distDir, 'index.html'));
+if (isDev) {
+  const httpServer = createServer(app);
+  const vite = await createViteServer({
+    configFile: path.resolve(process.cwd(), 'vite.config.ts'),
+    server: {
+      middlewareMode: true,
+      hmr: { server: httpServer },
+      allowedHosts: true,
+    },
+    appType: 'custom',
+  });
+  app.use(vite.middlewares);
+  app.use('*', async (req, res, next) => {
+    try {
+      const requestUrl = req.originalUrl || '/';
+      let html = await fs.promises.readFile(path.resolve(process.cwd(), 'index.html'), 'utf8');
+      html = await vite.transformIndexHtml(requestUrl, html);
+      res.status(200).set({ 'Content-Type': 'text/html' }).end(html);
+    } catch (error) {
+      vite.ssrFixStacktrace(error);
+      next(error);
+    }
+  });
+  httpServer.listen(port, '0.0.0.0', () => {
+    console.log(`FretCheat development server listening on http://0.0.0.0:${port}`);
+  });
+} else {
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get(/.*/, (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`FretCheat server listening on http://0.0.0.0:${port}`);
   });
 }
-
-app.listen(port, '0.0.0.0', () => {
-  console.log(`FretCheat server listening on http://0.0.0.0:${port}`);
-});

@@ -38,6 +38,7 @@ import {
   shouldUseFlats,
 } from '../engine/musicTheory';
 import { getAudioContext, midiToFreq } from '../engine/audioSynth';
+import { parseYouTubeUrl } from '../engine/youtubeSongSheet';
 import {
   REAL_WORLD_BAR_FORMS,
   SongHarmonicAnalysis,
@@ -124,43 +125,10 @@ interface YTPlayerInstance {
   destroy: () => void;
 }
 
-const YT_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
-const YT_ALLOWED_HOSTS = new Set([
-  'youtube.com',
-  'www.youtube.com',
-  'm.youtube.com',
-  'music.youtube.com',
-  'youtu.be',
-  'www.youtube-nocookie.com',
-]);
-
 function extractYouTubeId(input: string): string | null {
   const trimmed = input.trim();
-  if (!trimmed) return null;
-  if (YT_ID_REGEX.test(trimmed)) return trimmed;
-  try {
-    const url = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    const host = url.hostname.toLowerCase();
-    if (!YT_ALLOWED_HOSTS.has(host)) return null;
-
-    if (host === 'youtu.be') {
-      const id = url.pathname.replace(/^\//, '').split('/')[0] ?? '';
-      return YT_ID_REGEX.test(id) ? id : null;
-    }
-    const vParam = url.searchParams.get('v');
-    if (vParam) {
-      return YT_ID_REGEX.test(vParam) ? vParam : null;
-    }
-    const parts = url.pathname.split('/').filter(Boolean);
-    const idx = parts.findIndex((p) => p === 'embed' || p === 'shorts' || p === 'live');
-    if (idx !== -1 && parts[idx + 1]) {
-      return YT_ID_REGEX.test(parts[idx + 1]) ? parts[idx + 1] : null;
-    }
-  } catch {
-    return null;
-  }
-  return null;
+  if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  return parseYouTubeUrl(input)?.videoId ?? null;
 }
 
 function formatClock(sec: number): string {

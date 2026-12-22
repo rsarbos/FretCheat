@@ -43,6 +43,10 @@ import {
 import { FretPathPosterSvg } from './FretPathPosterSvg';
 import { FretCheatLogo } from './FretCheatLogo';
 import { SoftSignupModal, SoftSignupReason } from './SoftSignupModal';
+import { YouTubeSongImport } from './YouTubeSongImport';
+import { SimilarSongsPanel } from './SimilarSongsPanel';
+import { SimilarSong } from '../data/similarSongs';
+import { YouTubeSongAnalysis, YouTubeSongResponse } from '../engine/youtubeSongSheet';
 
 interface CheatSheetPageProps {
   initialSheet?: FretPathSheet | null;
@@ -73,6 +77,8 @@ export const CheatSheetPage: React.FC<CheatSheetPageProps> = ({
     if (initialSheet) return structuredClone(initialSheet);
     return structuredClone(FRET_PATH_PRESETS[0]);
   });
+  const [songAnalysis, setSongAnalysis] = useState<YouTubeSongAnalysis | null>(null);
+  const [similarSongs, setSimilarSongs] = useState<SimilarSong[]>([]);
 
   const [savedSheets, setSavedSheets] = useState<FretPathSheet[]>(() =>
     loadSavedSheets<FretPathSheet>()
@@ -553,6 +559,17 @@ export const CheatSheetPage: React.FC<CheatSheetPageProps> = ({
       <div className="flex-1 max-w-[1520px] w-full mx-auto px-4 md:px-6 py-5 grid grid-cols-1 xl:grid-cols-[400px_1fr] gap-5 items-start">
         {/* LEFT SIDEBAR: Interactive Builder & Controls (Hidden in Print) */}
         <aside className="print:hidden space-y-4">
+          <YouTubeSongImport
+            onSongLoaded={(response: YouTubeSongResponse, generatedSheet, suggestions) => {
+              setSongAnalysis(response.analysis);
+              setSimilarSongs(suggestions);
+              setSheet(generatedSheet);
+              setSelectedSectionIdx(0);
+              setSelectedBoxIdx(0);
+              showToast(`Generada: ${response.analysis.title}`);
+            }}
+          />
+
           {/* Mobile Layout Mode Toggle */}
           <div
             role="group"
@@ -1067,6 +1084,16 @@ export const CheatSheetPage: React.FC<CheatSheetPageProps> = ({
           <p className="print:hidden mt-3 text-[11px] font-mono-tabular text-[#646462]">
             Dynamic vector SVG ({LAYOUT_MODES.find((m) => m.id === layoutMode)?.label}) • Exports at 2× HD PNG or lossless print PDF
           </p>
+          <SimilarSongsPanel
+            songs={similarSongs}
+            analysis={songAnalysis}
+            onLoadSong={(suggestedSheet) => {
+              setSheet(suggestedSheet);
+              setSelectedSectionIdx(0);
+              setSelectedBoxIdx(0);
+              showToast(`Cargada referencia: ${suggestedSheet.title}`);
+            }}
+          />
         </main>
       </div>
 

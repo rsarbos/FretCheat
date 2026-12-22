@@ -132,9 +132,15 @@ function normalizeAnalysis(value, metadata) {
   };
 }
 
-export function registerYouTubeAnalysisRoute(app) {
+export function createYouTubeAnalysisHandler() {
   const requestsByIp = new Map();
-  app.post('/api/youtube/analyze', async (req, res) => {
+  return async (req, res) => {
+    if (req.method && req.method !== 'POST') {
+      res.setHeader?.('Allow', 'POST');
+      res.status(405).json({ error: 'Método no permitido. Usa POST.' });
+      return;
+    }
+
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     const now = Date.now();
     const recent = (requestsByIp.get(ip) || []).filter((timestamp) => now - timestamp < 60_000);
@@ -206,5 +212,9 @@ Return only the requested JSON schema. Estimate key and BPM from the audible mus
           : 'No se pudo analizar el video. Prueba con otro enlace público.',
       });
     }
-  });
+  };
+}
+
+export function registerYouTubeAnalysisRoute(app) {
+  app.post('/api/youtube/analyze', createYouTubeAnalysisHandler());
 }

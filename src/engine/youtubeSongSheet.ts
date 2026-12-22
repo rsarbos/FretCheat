@@ -117,9 +117,12 @@ export async function analyzeYouTubeLink(rawUrl: string): Promise<YouTubeSongRes
   });
   let payload: unknown;
   try {
-    payload = await response.json();
+    payload = JSON.parse(await response.text());
   } catch {
-    throw new Error('El servidor no devolvió una respuesta válida.');
+    if (response.status === 404) {
+      throw new Error('Vercel no encontró la función de análisis. Verifica que el despliegue incluya api/youtube/analyze.js.');
+    }
+    throw new Error(`El servidor devolvió una respuesta inválida (HTTP ${response.status}).`);
   }
   if (!response.ok) {
     const message =

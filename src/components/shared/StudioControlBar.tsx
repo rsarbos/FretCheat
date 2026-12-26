@@ -11,9 +11,9 @@ import {
   SoloCategory,
   SoloConceptId,
   StringSetFilter,
-} from '../types/music';
-import { KEY_OPTIONS, SOLO_CONCEPT_OPTIONS, getCagedBoxName } from '../engine/musicTheory';
-import { isConceptFree, isKeyFree } from '../config/billing';
+} from '../../types/music';
+import { KEY_OPTIONS, SOLO_CONCEPT_OPTIONS, getCagedBoxName } from '../../engine/musicTheory';
+import { isConceptFree, isKeyFree } from '../../config/billing';
 
 interface StudioControlBarProps {
   keyRoot: PitchClass;

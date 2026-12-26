@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Bookmark, Check, Download, Sparkles, X, ShieldCheck } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { supabase } from '../../lib/supabase';
 
 export type SoftSignupReason = 'remove-watermark' | 'save-sheet' | 'repeat-export';
 

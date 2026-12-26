@@ -1,8 +1,8 @@
 import React from 'react';
 import { ArrowUpRight, Music2 } from 'lucide-react';
-import { SimilarSong } from '../data/similarSongs';
-import { HarmonicFamily, YouTubeSongAnalysis, buildSuggestedSongSheet } from '../engine/youtubeSongSheet';
-import { FretPathSheet } from '../types/fretPath';
+import { SimilarSong } from '../../data/similarSongs';
+import { HarmonicFamily, YouTubeSongAnalysis, buildSuggestedSongSheet } from '../../engine/youtubeSongSheet';
+import { FretPathSheet } from '../../types/fretPath';
 
 interface SimilarSongsPanelProps {
   songs: SimilarSong[];

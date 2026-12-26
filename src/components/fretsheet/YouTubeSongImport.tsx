@@ -5,9 +5,9 @@ import {
   buildSongSheet,
   parseYouTubeUrl,
   YouTubeSongResponse,
-} from '../engine/youtubeSongSheet';
-import { SimilarSong, getSimilarSongs } from '../data/similarSongs';
-import { FretPathSheet } from '../types/fretPath';
+} from '../../engine/youtubeSongSheet';
+import { SimilarSong, getSimilarSongs } from '../../data/similarSongs';
+import { FretPathSheet } from '../../types/fretPath';
 
 interface YouTubeSongImportProps {
   onSongLoaded: (

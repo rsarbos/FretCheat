@@ -29,7 +29,7 @@ import {
   GUITAR_TUNINGS,
   TunerStringDef,
 } from './ChromaticTunerModal';
-import { FretCheatLogo } from './FretCheatLogo';
+import { FretCheatLogo } from './shared/FretCheatLogo';
 
 gsap.registerPlugin(ScrollTrigger);
 

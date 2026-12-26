@@ -4,7 +4,6 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Play, Pause, Compass, ArrowLeft, Activity, Sparkles, FileDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   AudioSourceTab,
@@ -35,25 +34,21 @@ import {
   readProUnlocked,
   setProUnlockedStorage,
 } from './config/billing';
-import { StudioControlBar } from './components/StudioControlBar';
-import { InteractiveFretboard } from './components/InteractiveFretboard';
-import { ProgressionTimeline } from './components/ProgressionTimeline';
-import { TheoryTabCard } from './components/TheoryTabCard';
-import { LickFloatingPill, LickSpeed } from './components/LickFloatingPill';
-import { AudioSourceHub } from './components/AudioSourceHub';
-import { StudioTour } from './components/StudioTour';
-import { ChromaticTunerModal } from './components/ChromaticTunerModal';
-import { FretCheatLogo } from './components/FretCheatLogo';
-import { PaywallModal } from './components/PaywallModal';
+import { StudioControlBar } from './components/shared/StudioControlBar';
+import { InteractiveFretboard } from './components/fretmap/InteractiveFretboard';
+import { TheoryTabCard } from './components/fretmap/TheoryTabCard';
+import { LickFloatingPill, LickSpeed } from './components/fretmap/LickFloatingPill';
+import { AppTopBar } from './components/shared/AppTopBar';
+import { PaywallModal } from './components/shared/PaywallModal';
 import { LandingPage } from './components/LandingPage';
-import { CheatSheetPage } from './components/CheatSheetPage';
+import { CheatSheetPage } from './components/fretsheet/CheatSheetPage';
 import { FretPathSheet } from './types/fretPath';
 import {
   buildSheetFromStudio,
   consumeTransferredSheet,
   saveTransferredSheet,
 } from './engine/fretPathAdapter';
-import { SoftSignupModal, SoftSignupReason } from './components/SoftSignupModal';
+import { SoftSignupModal, SoftSignupReason } from './components/shared/SoftSignupModal';
 import { supabase } from './lib/supabase';
 import { trackAnalytics } from './lib/analytics';
 
@@ -63,7 +58,7 @@ function parseInitialRoute(): AppRoute {
   if (typeof window === 'undefined') return 'home';
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
   if (path === '/cheatsheet') return 'cheatsheet';
-  if (path === '/studio') return 'studio';
+  if (path === '/studio' || path === '/fretmap' || path === '/fretsolo') return 'studio';
   if (path === '/auth/callback') return 'auth-callback';
   return 'home';
 }
@@ -139,14 +134,10 @@ export default function App() {
   const [lickLoop, setLickLoop] = useState(false);
   const [activeLickStepIdx, setActiveLickStepIdx] = useState<number | null>(null);
   const [showLickOnFretboard, setShowLickOnFretboard] = useState(false);
-  const [audioDrawerOpen, setAudioDrawerOpen] = useState(false);
-  const [tourOpen, setTourOpen] = useState(false);
-  const [tunerOpen, setTunerOpen] = useState(false);
   const [synthStems, setSynthStems] = useState<SynthStemLevels>({ ...DEFAULT_SYNTH_STEMS });
   const [isPro, setIsPro] = useState<boolean>(() => readProUnlocked());
   const [paywallReason, setPaywallReason] = useState<PaywallTriggerReason | null>(null);
   const [softSignupReason, setSoftSignupReason] = useState<SoftSignupReason | null>(null);
-  const [studioToast, setStudioToast] = useState<string | null>(null);
 
   // Sequencer & lick cancel references
   const sequencerRef = useRef<BackingTrackSequencer | null>(null);
@@ -493,9 +484,11 @@ export default function App() {
           ? '/'
           : nextRoute === 'auth-callback'
             ? '/auth/callback'
-            : `/${nextRoute}`;
+            : nextRoute === 'studio'
+              ? '/fretsolo'
+              : `/${nextRoute}`;
       if (window.location.pathname !== targetPath) {
-        window.history.pushState({}, '', targetPath);
+        window.location.assign(targetPath);
       }
     }
   }, []);
@@ -611,30 +604,6 @@ export default function App() {
     }
   }, []);
 
-  const handleShareStudio = useCallback(async () => {
-    const keyName = Object.entries(KEY_PARAM_MAP).find(([, value]) => value === keyRoot)?.[0] ?? 'A';
-    const params = new URLSearchParams({
-      key: keyName,
-      concept: soloConcept,
-      bpm: String(bpm),
-      stringSet,
-    });
-    const shareUrl = `${window.location.origin}/studio?${params.toString()}`;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setStudioToast('Studio link copied');
-      trackAnalytics('share_link_copied');
-    } catch {
-      setStudioToast('Could not copy the studio link');
-    }
-  }, [keyRoot, soloConcept, bpm, stringSet]);
-
-  useEffect(() => {
-    if (!studioToast) return;
-    const timer = window.setTimeout(() => setStudioToast(null), 2800);
-    return () => window.clearTimeout(timer);
-  }, [studioToast]);
-
   useEffect(() => {
     if (!studioOpen) return;
     const draft = { keyRoot, soloConcept, bpm, stringSet, fretMax };
@@ -672,9 +641,6 @@ export default function App() {
     stopLickPlayback();
     setShowLickOnFretboard(false);
     setLickPopupOpen(false);
-    setAudioDrawerOpen(false);
-    setTourOpen(false);
-    setTunerOpen(false);
     navigateTo('home');
   }, [synthPlaying, stopLickPlayback, navigateTo]);
 
@@ -750,136 +716,7 @@ export default function App() {
               <div className="absolute -bottom-32 left-10 w-[500px] h-[500px] rounded-full bg-[#DEDED9]/75 blur-3xl" />
             </div>
 
-            {/* Clean 3-Zone Glassmorphic Studio Top Bar */}
-            <header className="w-full border-b border-black/[0.08] bg-white/75 backdrop-blur-xl sticky top-0 z-40">
-              <div className="max-w-[1320px] mx-auto px-5 md:px-8 h-16 flex items-center justify-between gap-8">
-                {/* Zone 1: Brand Logo */}
-                <button
-                  type="button"
-                  onClick={handleCloseStudio}
-                  aria-label="FretCheat Home"
-                  className="inline-flex items-center shrink-0 cursor-pointer hover:opacity-85 transition-opacity"
-                >
-                  <FretCheatLogo size="md" />
-                </button>
-
-                {/* Zone 2: Single-line Nav Links */}
-                <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#5A5A57]">
-                  <a
-                    href="#progression"
-                    className="hover:text-[#181A20] transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Progression
-                  </a>
-                  <a
-                    href="#fretboard"
-                    className="hover:text-[#181A20] transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Fretboard
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowLickOnFretboard(true);
-                      setLickPopupOpen(true);
-                    }}
-                    className="hover:text-[#181A20] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Lick & Tip
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAudioDrawerOpen((v) => !v)}
-                    className="hover:text-[#181A20] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Audio Hub
-                  </button>
-                  <a
-                    href="#controls"
-                    className="hover:text-[#181A20] transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Controls
-                  </a>
-                </nav>
-
-                {/* Zone 3: Tour, Play Backing & Back to Overview */}
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleCloseStudio}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/80 hover:bg-[#E2E2DC] text-[#424240] hover:text-[#181A20] border border-black/[0.08] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <ArrowLeft size={13} />
-                    <span className="hidden sm:inline">Overview</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleExportCheatSheet}
-                    title="Convert active Lick & Neck Path into a downloadable Visual Fret-Path poster"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-[#F7F3EA] hover:bg-[#EDE6D8] text-[#1D3549] border border-[#C9C2B5] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <FileDown size={13} className="text-[#C85A32]" />
-                    <span className="hidden lg:inline">Export Cheat Sheet</span>
-                    <span className="lg:hidden">Cheat Sheet</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleShareStudio}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/80 hover:bg-[#E2E2DC] text-[#424240] border border-black/[0.08] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Compass size={13} />
-                    <span>Share</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTunerOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#181A20] hover:bg-[#2C2F38] text-[#2EFF66] border border-black/[0.08] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Activity size={13} />
-                    <span>Tuner</span>
-                  </button>
-                  {!isPro ? (
-                    <button
-                      type="button"
-                      onClick={() => setPaywallReason('upgrade')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#2EFF66] hover:brightness-95 text-[#181A20] text-xs font-bold shadow-[0_4px_16px_rgba(46,255,102,0.35)] transition-all cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <Sparkles size={12} />
-                      <span>Pro $6.99</span>
-                    </button>
-                  ) : (
-                    <span className="hidden lg:inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#181A20]/10 text-[#181A20] text-[11px] font-bold whitespace-nowrap shrink-0">
-                      <Sparkles size={11} className="text-[#16A34A]" />
-                      <span>Pro Active</span>
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setTourOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#EDEDEA] hover:bg-[#E2E2DC] text-[#181A20] border border-black/[0.08] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Compass size={13} />
-                    <span>Take Tour</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleToggleSynth}
-                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                      synthPlaying
-                        ? 'bg-[#2EFF66] text-[#181A20] font-bold shadow-[0_0_24px_rgba(46,255,102,0.45)]'
-                        : 'bg-[#181A20] text-white hover:bg-[#2C2F38] shadow-sm'
-                    }`}
-                  >
-                    {synthPlaying ? (
-                      <Pause size={13} fill="currentColor" />
-                    ) : (
-                      <Play size={13} className="text-[#2EFF66]" fill="currentColor" />
-                    )}
-                    <span>{synthPlaying ? 'Pause Backing' : 'Play Backing'}</span>
-                  </button>
-                </div>
-              </div>
-            </header>
+            <AppTopBar />
 
       {/* Main Single-Page Studio Workspace (symmetric padding between left & right floating pills) */}
       <main id="top" className="flex-1 w-full max-w-[1380px] mx-auto px-[4.75rem] md:px-24 pt-5 pb-8 space-y-5 flex flex-col justify-between">
@@ -892,7 +729,7 @@ export default function App() {
         >
           <div>
             <h1 className="text-xl md:text-2xl font-bold tracking-tight text-[#181A20] text-balance">
-              Universal Soloing & Audio Chord Studio
+              Soloing Concepts
             </h1>
           </div>
           <div className="flex items-center gap-2 text-xs font-mono-tabular text-[#686864]">
@@ -903,24 +740,6 @@ export default function App() {
             <span>5 Categories</span>
           </div>
         </motion.div>
-
-        {/* Top Zone: Compact 8/12/16/24-Bar / Detected Progression Strip */}
-        <ProgressionTimeline
-          keyRoot={keyRoot}
-          progression={activeProgression}
-          activeIndex={safeBarIndex}
-          activeBeat={activeBeat}
-          isPlaying={synthPlaying || (activeTab === 'mp3' && songAnalysis !== null)}
-          chordLock={chordLock}
-          onToggleChordLock={() => setChordLock((v) => !v)}
-          onSelectChord={handleSelectTimelineChord}
-          isEditable={progressionMode === 'detected' && detectedChords.length > 0}
-          onUpdateChord={handleUpdateDetectedChord}
-          onDeleteChord={handleDeleteDetectedChord}
-          hasSongAnalysis={progressionMode === 'detected' && songAnalysis !== null}
-          compactBarCount={compactBarCount}
-          onChangeCompactBarCount={handleChangeCompactBarCount}
-        />
 
         {/* Center Hero Stage: Centered Interactive SVG Guitar Fretboard */}
         <div id="fretboard" className="w-full mx-auto my-auto py-2 relative z-10 flex-1 flex flex-col justify-center">
@@ -1054,47 +873,6 @@ export default function App() {
         onExportCheatSheet={handleExportCheatSheet}
       />
 
-      {/* Opera-style Expandable Lateral Right Audio Bar */}
-      <AudioSourceHub
-        isOpen={audioDrawerOpen}
-        onToggleOpen={setAudioDrawerOpen}
-        activeTab={activeTab}
-        onChangeTab={handleChangeTab}
-        keyRoot={keyRoot}
-        synthPlaying={synthPlaying}
-        onToggleSynth={handleToggleSynth}
-        bpm={bpm}
-        onChangeBpm={setBpm}
-        feel={feel}
-        onChangeFeel={setFeel}
-        synthStems={synthStems}
-        onChangeSynthStems={setSynthStems}
-        onSongAnalyzed={handleSongAnalyzed}
-        songAnalysis={songAnalysis}
-        compactBarCount={compactBarCount}
-        onChangeCompactBarCount={handleChangeCompactBarCount}
-        detectedChords={detectedChords}
-        onPlaybackTimeSync={handlePlaybackTimeSync}
-        onTurnSongIntoBacking={handleTurnSongIntoBacking}
-        ytAutoLoopEnabled={ytAutoLoopEnabled}
-        onToggleYtAutoLoop={setYtAutoLoopEnabled}
-        onYtSyncBar1={(t) => {
-          setYtBar1Offset(t);
-          setYtAutoLoopEnabled(true);
-          setActiveBarIndex(0);
-        }}
-        onYtMapCustomChord={handleYtMapCustomChord}
-        onLiveMicChordDetected={handleLiveMicChordDetected}
-        onOpenTuner={() => setTunerOpen(true)}
-        isPro={isPro}
-        onRequirePro={(reason) => setPaywallReason(reason)}
-      />
-
-      {/* Chromatic Guitar Tuner Modal */}
-      <ChromaticTunerModal isOpen={tunerOpen} onClose={() => setTunerOpen(false)} />
-
-      {/* Interactive Guided Spotlight Tour */}
-      <StudioTour isOpen={tourOpen} onClose={() => setTourOpen(false)} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -1121,15 +899,6 @@ export default function App() {
           setSoftSignupReason(null);
         }}
       />
-      {studioToast && (
-        <button
-          type="button"
-          onClick={() => setStudioToast(null)}
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[10040] rounded-full bg-[#181A20] px-4 py-2 text-xs font-semibold text-white shadow-xl"
-        >
-          {studioToast}
-        </button>
-      )}
     </>
   );
 }

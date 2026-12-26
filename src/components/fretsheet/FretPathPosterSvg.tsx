@@ -6,8 +6,8 @@ import {
   FretPathSection,
   FretPathSheet,
   FretPathTheme,
-} from '../types/fretPath';
-import { generateQrCode } from '../engine/qrSvg';
+} from '../../types/fretPath';
+import { generateQrCode } from '../../engine/qrSvg';
 
 export interface FretPathThemePalette {
   paper: string;

@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Lock, Unlock, Pencil, Trash2, Check, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BarFormCount, ChordQuality, PitchClass, TimelineChord } from '../types/music';
-import { KEY_OPTIONS, formatChordSymbol, shouldUseFlats } from '../engine/musicTheory';
+import { BarFormCount, ChordQuality, PitchClass, TimelineChord } from '../../types/music';
+import { KEY_OPTIONS, formatChordSymbol, shouldUseFlats } from '../../engine/musicTheory';
 
 interface ProgressionTimelineProps {
   keyRoot: PitchClass;

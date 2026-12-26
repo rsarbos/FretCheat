@@ -24,12 +24,12 @@ import {
   FretPathSection,
   FretPathSheet,
   FretPathTechnique,
-} from '../types/fretPath';
-import { FRET_PATH_PRESETS } from '../data/fretPathPresets';
+} from '../../types/fretPath';
+import { FRET_PATH_PRESETS } from '../../data/fretPathPresets';
 import {
   renumberPathBoxNotes,
   validateFretPathSheet,
-} from '../engine/fretPathValidator';
+} from '../../engine/fretPathValidator';
 import {
   exportPosterPdfPrint,
   exportPosterPng2x,
@@ -39,14 +39,14 @@ import {
   markSoftSignupCompleted,
   persistSavedSheets,
   readSoftSignupCompleted,
-} from '../engine/fretPathExport';
+} from '../../engine/fretPathExport';
 import { FretPathPosterSvg } from './FretPathPosterSvg';
-import { FretCheatLogo } from './FretCheatLogo';
-import { SoftSignupModal, SoftSignupReason } from './SoftSignupModal';
+import { FretCheatLogo } from '../shared/FretCheatLogo';
+import { SoftSignupModal, SoftSignupReason } from '../shared/SoftSignupModal';
 import { YouTubeSongImport } from './YouTubeSongImport';
 import { SimilarSongsPanel } from './SimilarSongsPanel';
-import { SimilarSong } from '../data/similarSongs';
-import { YouTubeSongAnalysis, YouTubeSongResponse } from '../engine/youtubeSongSheet';
+import { SimilarSong } from '../../data/similarSongs';
+import { YouTubeSongAnalysis, YouTubeSongResponse } from '../../engine/youtubeSongSheet';
 
 interface CheatSheetPageProps {
   initialSheet?: FretPathSheet | null;

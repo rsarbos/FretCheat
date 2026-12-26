@@ -12,9 +12,9 @@ import {
   FileDown,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { TheoryLickCard, ToneRole } from '../types/music';
-import { STRING_NAMES, STRING_NUMBERS } from '../engine/musicTheory';
-import { playGuitarPluck } from '../engine/audioSynth';
+import { TheoryLickCard, ToneRole } from '../../types/music';
+import { STRING_NAMES, STRING_NUMBERS } from '../../engine/musicTheory';
+import { playGuitarPluck } from '../../engine/audioSynth';
 import { LickSpeed } from './LickFloatingPill';
 
 interface TheoryTabCardProps {

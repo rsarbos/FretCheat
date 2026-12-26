@@ -12,7 +12,7 @@ import {
   TabNote,
   TimelineChord,
   ToneRole,
-} from '../types/music';
+} from '../../types/music';
 import {
   getNoteName,
   STRING_NAMES,
@@ -23,8 +23,8 @@ import {
   getCagedFretWindow,
   mod12,
   shouldUseFlats,
-} from '../engine/musicTheory';
-import { playGuitarPluck } from '../engine/audioSynth';
+} from '../../engine/musicTheory';
+import { playGuitarPluck } from '../../engine/audioSynth';
 
 interface InteractiveFretboardProps {
   keyRoot: PitchClass;

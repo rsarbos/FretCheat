@@ -6,7 +6,7 @@ import {
   HAS_LIVE_STRIPE_LINK,
   PaywallTriggerReason,
   STRIPE_CONFIG,
-} from '../config/billing';
+} from '../../config/billing';
 
 interface PaywallModalProps {
   isOpen: boolean;
@@ -87,7 +87,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
     let isCancelled = false;
     let unsubscribe: (() => void) | undefined;
 
-    void Promise.all([import('firebase/auth'), import('../config/firebase')])
+    void Promise.all([import('firebase/auth'), import('../../config/firebase')])
       .then(([{ onAuthStateChanged }, { firebaseAuth }]) => {
         if (isCancelled) return;
         unsubscribe = onAuthStateChanged(
@@ -131,7 +131,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
     try {
       const [{ signInWithPopup }, { firebaseAuth, googleAuthProvider }] = await Promise.all([
         import('firebase/auth'),
-        import('../config/firebase'),
+        import('../../config/firebase'),
       ]);
       const checkoutUser =
         firebaseAuth.currentUser ??

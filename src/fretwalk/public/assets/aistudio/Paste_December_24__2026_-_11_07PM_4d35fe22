@@ -1,0 +1,1844 @@
+I can't create or attach a downloadable `.zip` file directly in this chat environment.
+
+Instead, here is a single copy-pasteable shell script (macOS, Linux, WSL, or Git Bash on Windows) that creates the entire `guitar-chord-walk/` repo—including a `README.md`—and packs everything into **`guitar-chord-walk.zip`** using Python's built-in `zipfile` module (so you don't even need `zip` installed):
+
+```bash
+mkdir -p guitar-chord-walk/chordwalk
+
+cat <<'EOF' > guitar-chord-walk/requirements.txt
+numpy>=1.24
+Pillow>=10.0
+EOF
+
+cat <<'EOF' > guitar-chord-walk/README.md
+# Guitar Chord Walk Video Generator
+
+CPU-only Python generator (NumPy, Pillow, and FFmpeg) that renders vertical 9:16
+guitar chord walk videos with a dark slate-teal backdrop, procedural wood-grain
+fretboard, smooth cubic neck scrolling, upright fret numbers, top-right chord
+header, and bottom-left chord-grid box.
+
+## Setup
+
+```bash
+pip install -r requirements.txt
+ffmpeg -version
+```
+
+## Usage
+
+```bash
+# Preview generated chord walk in terminal
+python generate.py --root C --quality maj7 --voicing drop2 --string-group A-D-G-B --dry-run
+
+# Save a single preview frame PNG
+python generate.py --preview-frame preview.png --preview-step 1
+
+# Render Cmaj7 drop-2 9:16 video
+python generate.py --root C --quality maj7 --voicing drop2 --out cmaj7_drop2.mp4
+
+# Render with procedural plucked-guitar audio
+python generate.py --root F --quality m7 --voicing drop2 --string-group D-G-B-E --bpm 96 --audio --out fm7_drop2.mp4
+
+# Reproducible random descending walk
+python generate.py --root auto --quality auto --voicing auto --string-group auto --direction desc --seed 2026 --audio --out random_walk.mp4
+```
+EOF
+
+cat <<'EOF' > guitar-chord-walk/generate.py
+#!/usr/bin/env python3
+"""Top-level entry point for generating vertical 9:16 guitar chord walk videos."""
+
+from chordwalk.cli import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+EOF
+
+cat <<'EOF' > guitar-chord-walk/chordwalk/__init__.py
+"""CPU-only vertical 9:16 guitar chord walk video generator."""
+
+__version__ = "1.0.0"
+EOF
+
+cat <<'EOF' > guitar-chord-walk/chordwalk/music.py
+"""Music theory engine: tunings, chord formulas, and exact drop-voicing walk generator."""
+
+from __future__ import annotations
+
+import random
+import re
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
+
+SHARP_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+FLAT_NAMES = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
+FLAT_KEYS = {1, 3, 5, 8, 10}  # Db, Eb, F, Ab, Bb
+
+NOTE_TO_PC: Dict[str, int] = {
+    "C": 0, "B#": 0,
+    "C#": 1, "DB": 1,
+    "D": 2,
+    "D#": 3, "EB": 3,
+    "E": 4, "FB": 4,
+    "F": 5, "E#": 5,
+    "F#": 6, "GB": 6,
+    "G": 7,
+    "G#": 8, "AB": 8,
+    "A": 9,
+    "A#": 10, "BB": 10,
+    "B": 11, "CB": 11,
+}
+
+# Standard 4-note chord formulas: ascending semitone intervals + interval role labels
+CHORD_FORMULAS: Dict[str, Tuple[Tuple[int, ...], Tuple[str, ...]]] = {
+    "maj7": ((0, 4, 7, 11), ("R", "3", "5", "7")),
+    "m7":   ((0, 3, 7, 10), ("R", "b3", "5", "b7")),
+    "7":    ((0, 4, 7, 10), ("R", "3", "5", "b7")),
+    "m7b5": ((0, 3, 6, 10), ("R", "b3", "b5", "b7")),
+    "dim7": ((0, 3, 6, 9),  ("R", "b3", "b5", "bb7")),
+    "6":    ((0, 4, 7, 9),  ("R", "3", "5", "6")),
+    "m6":   ((0, 3, 7, 9),  ("R", "b3", "5", "6")),
+    "maj7#5": ((0, 4, 8, 11), ("R", "3", "#5", "7")),
+}
+
+DEFAULT_TUNING_STR = "E2-A2-D3-G3-B3-E4"
+
+# Valid 4-string groups (0 = lowest pitch string, 5 = highest pitch string)
+STRING_GROUPS: Dict[str, Dict[str, Tuple[int, int, int, int]]] = {
+    "drop2": {
+        "E-A-D-G": (0, 1, 2, 3),
+        "A-D-G-B": (1, 2, 3, 4),
+        "D-G-B-E": (2, 3, 4, 5),
+    },
+    "drop3": {
+        "E-D-G-B": (0, 2, 3, 4),
+        "A-G-B-E": (1, 3, 4, 5),
+    },
+}
+
+VOICING_DISPLAY = {
+    "drop2": "Drop-2",
+    "drop3": "Drop-3",
+}
+
+
+@dataclass(frozen=True)
+class Tuning:
+    """Guitar tuning representation with string names and MIDI open-string pitches."""
+
+    names: Tuple[str, ...]
+    midi: Tuple[int, ...]
+
+    @property
+    def num_strings(self) -> int:
+        return len(self.midi)
+
+    @property
+    def label(self) -> str:
+        return "-".join(self.names)
+
+
+@dataclass(frozen=True)
+class Voicing:
+    """Single playable voicing placed on specific strings."""
+
+    strings: Tuple[int, ...]       # ascending pitch string indices, e.g. (1, 2, 3, 4)
+    frets: Tuple[int, ...]         # fret number per string in `strings`
+    midi_notes: Tuple[int, ...]    # absolute MIDI pitch per voice
+    note_names: Tuple[str, ...]    # pitch class display names per voice
+    roles: Tuple[str, ...]         # e.g. ("R", "5", "7", "3")
+    inversion_index: int           # 0..3 close-position source inversion
+    shape_label: str = ""          # e.g. "Shape 1", "Shape 1 - Octave Up"
+
+    @property
+    def min_fret(self) -> int:
+        nonzero = [f for f in self.frets if f > 0]
+        return min(nonzero) if nonzero else 0
+
+    @property
+    def max_fret(self) -> int:
+        return max(self.frets)
+
+    @property
+    def span(self) -> int:
+        nonzero = [f for f in self.frets if f > 0]
+        return (max(nonzero) - min(nonzero)) if nonzero else 0
+
+    @property
+    def center_fret_pos(self) -> float:
+        """Visual fretboard coordinate center (middle of fret f sits at f - 0.5)."""
+        positions = [(-0.35 if f == 0 else f - 0.5) for f in self.frets]
+        return 0.5 * (min(positions) + max(positions))
+
+    @property
+    def avg_fret(self) -> float:
+        return sum(self.frets) / len(self.frets)
+
+    def full_string_frets(self, num_strings: int = 6) -> List[Optional[int]]:
+        """Return list of length `num_strings` with fret int or None (muted)."""
+        arr: List[Optional[int]] = [None] * num_strings
+        for s, f in zip(self.strings, self.frets):
+            arr[s] = f
+        return arr
+
+    def tab_string(self, num_strings: int = 6) -> str:
+        """Compact tab representation low-to-high, e.g. 'x 3 5 4 5 x'."""
+        parts = ["x" if f is None else str(f) for f in self.full_string_frets(num_strings)]
+        return " ".join(parts)
+
+    def with_label(self, label: str) -> "Voicing":
+        return Voicing(
+            strings=self.strings,
+            frets=self.frets,
+            midi_notes=self.midi_notes,
+            note_names=self.note_names,
+            roles=self.roles,
+            inversion_index=self.inversion_index,
+            shape_label=label,
+        )
+
+    def shift_octave(self, octaves: int = 1) -> "Voicing":
+        delta = 12 * octaves
+        return Voicing(
+            strings=self.strings,
+            frets=tuple(f + delta for f in self.frets),
+            midi_notes=tuple(m + delta for m in self.midi_notes),
+            note_names=self.note_names,
+            roles=self.roles,
+            inversion_index=self.inversion_index,
+            shape_label=self.shape_label,
+        )
+
+
+@dataclass(frozen=True)
+class ChordWalk:
+    """Complete ordered sequence of chord voicings for video rendering."""
+
+    root: str
+    root_pc: int
+    quality: str
+    voicing_type: str
+    string_group_name: str
+    string_indices: Tuple[int, ...]
+    tuning: Tuning
+    direction: str
+    steps: Tuple[Voicing, ...]
+    seed: int
+
+    @property
+    def chord_name(self) -> str:
+        return f"{self.root}{self.quality}"
+
+    @property
+    def voicing_label(self) -> str:
+        return VOICING_DISPLAY.get(self.voicing_type, self.voicing_type.upper())
+
+    @property
+    def group_display(self) -> str:
+        return self.string_group_name.replace("-", "–")
+
+
+_NOTE_RE = re.compile(r"^([A-Ga-g])([#bB]?)(-?\d+)?$")
+
+
+def parse_note_pc(note: str) -> Tuple[int, str]:
+    """Parse a pitch-class note name (e.g. 'C', 'F#', 'Bb') -> (pc 0..11, normalized name)."""
+    m = _NOTE_RE.match(note.strip())
+    if not m:
+        raise ValueError(f"Invalid note name: {note!r}")
+    letter = m.group(1).upper()
+    acc = m.group(2)
+    if acc == "B":
+        acc = "b"
+    raw = letter + acc
+    pc = NOTE_TO_PC.get(raw.upper())
+    if pc is None:
+        raise ValueError(f"Unknown note name: {note!r}")
+    return pc, raw
+
+
+def pc_to_name(pc: int, prefer_flats: bool = False) -> str:
+    palette = FLAT_NAMES if prefer_flats else SHARP_NAMES
+    return palette[pc % 12]
+
+
+def parse_tuning(tuning_str: str) -> Tuning:
+    """Parse tuning string like 'E2-A2-D3-G3-B3-E4' into a Tuning object."""
+    tokens = [t.strip() for t in re.split(r"[,\s\-]+", tuning_str.strip()) if t.strip()]
+    if len(tokens) != 6:
+        raise ValueError(f"Expected 6 strings in tuning, got {len(tokens)}: {tuning_str!r}")
+    names: List[str] = []
+    midi: List[int] = []
+    for tok in tokens:
+        m = _NOTE_RE.match(tok)
+        if not m or m.group(3) is None:
+            raise ValueError(f"Tuning note must include octave (e.g. E2), got {tok!r}")
+        pc, norm = parse_note_pc(m.group(1) + m.group(2))
+        octave = int(m.group(3))
+        names.append(norm)
+        midi.append((octave + 1) * 12 + pc)
+    return Tuning(names=tuple(names), midi=tuple(midi))
+
+
+def _drop_voicing_templates(
+    intervals: Sequence[int],
+    roles: Sequence[str],
+    drop: int,
+) -> List[Tuple[Tuple[int, ...], Tuple[str, ...], int, int]]:
+    """
+    Generate the 4 drop-2 or drop-3 inversion templates from a 4-note chord formula.
+
+    Returns list of (semitone_offsets_from_bass, role_labels, bass_pc_offset, inv_index).
+    """
+    n = len(intervals)
+    templates: List[Tuple[Tuple[int, ...], Tuple[str, ...], int, int]] = []
+    for inv in range(n):
+        close_semi: List[int] = []
+        close_role: List[str] = []
+        for k in range(n):
+            idx = (inv + k) % n
+            semi = intervals[idx]
+            while close_semi and semi <= close_semi[-1]:
+                semi += 12
+            close_semi.append(semi)
+            close_role.append(roles[idx])
+
+        drop_idx = n - drop
+        dropped = (close_semi[drop_idx] - 12, close_role[drop_idx])
+        remaining = [
+            (close_semi[i], close_role[i])
+            for i in range(n)
+            if i != drop_idx
+        ]
+        voiced = sorted(remaining + [dropped], key=lambda item: item[0])
+        bass = voiced[0][0]
+        offsets = tuple(item[0] - bass for item in voiced)
+        v_roles = tuple(item[1] for item in voiced)
+        templates.append((offsets, v_roles, bass % 12, inv))
+    return templates
+
+
+def generate_candidate_voicings(
+    root_pc: int,
+    quality: str,
+    voicing_type: str,
+    tuning: Tuning,
+    string_indices: Tuple[int, int, int, int],
+    prefer_flats: bool = False,
+    min_fret: int = 1,
+    max_fret: int = 23,
+    max_span: int = 4,
+) -> List[Voicing]:
+    """Generate all exact, playable drop-2 or drop-3 voicings on a 4-string group."""
+    if quality not in CHORD_FORMULAS:
+        raise ValueError(f"Unsupported chord quality {quality!r}. Choose from {list(CHORD_FORMULAS)}")
+    if voicing_type not in ("drop2", "drop3"):
+        raise ValueError(f"Unsupported voicing type {voicing_type!r}. Choose from ['drop2', 'drop3']")
+
+    drop_n = 2 if voicing_type == "drop2" else 3
+    intervals, roles = CHORD_FORMULAS[quality]
+    templates = _drop_voicing_templates(intervals, roles, drop=drop_n)
+
+    bass_open = tuning.midi[string_indices[0]]
+    candidates: List[Voicing] = []
+
+    for offsets, v_roles, bass_pc_offset, inv_idx in templates:
+        target_bass_pc = (root_pc + bass_pc_offset) % 12
+        first_fret = (target_bass_pc - bass_open) % 12
+        for base_fret in range(first_fret, max_fret + 1, 12):
+            bass_midi = bass_open + base_fret
+            midis = tuple(bass_midi + off for off in offsets)
+            frets = tuple(m - tuning.midi[s] for m, s in zip(midis, string_indices))
+            if any(f < min_fret or f > max_fret for f in frets):
+                continue
+            nonzero = [f for f in frets if f > 0]
+            if nonzero and (max(nonzero) - min(nonzero) > max_span):
+                continue
+            note_names = tuple(pc_to_name(m % 12, prefer_flats=prefer_flats) for m in midis)
+            candidates.append(
+                Voicing(
+                    strings=string_indices,
+                    frets=frets,
+                    midi_notes=midis,
+                    note_names=note_names,
+                    roles=v_roles,
+                    inversion_index=inv_idx,
+                )
+            )
+
+    candidates.sort(key=lambda v: (v.avg_fret, v.min_fret, v.frets))
+    return candidates
+
+
+def resolve_string_group(
+    voicing_type: str,
+    string_group: str,
+    tuning: Tuning,
+    rng: random.Random,
+) -> Tuple[str, Tuple[int, int, int, int]]:
+    """Resolve string group name to (canonical_name, string_indices)."""
+    available = STRING_GROUPS[voicing_type]
+    if string_group == "auto":
+        name = rng.choice(list(available.keys()))
+        return name, available[name]
+
+    key = string_group.upper().replace("–", "-").replace(" ", "")
+    if key in available:
+        return key, available[key]
+
+    parts = [p for p in key.split("-") if p]
+    if len(parts) == 4:
+        t_upper = [n.upper() for n in tuning.names]
+        idxs: List[int] = []
+        cursor = 0
+        for p in parts:
+            found = None
+            for i in range(cursor, len(t_upper)):
+                if t_upper[i] == p:
+                    found = i
+                    cursor = i + 1
+                    break
+            if found is None:
+                raise ValueError(
+                    f"String group {string_group!r} not valid for {voicing_type} in tuning {tuning.label}. "
+                    f"Standard options: {list(available.keys())}"
+                )
+            idxs.append(found)
+        return "-".join(parts), (idxs[0], idxs[1], idxs[2], idxs[3])
+
+    raise ValueError(
+        f"Invalid string group {string_group!r} for {voicing_type}. Options: {list(available.keys())}"
+    )
+
+
+def build_chord_walk(
+    root: str = "C",
+    quality: str = "maj7",
+    voicing_type: str = "drop2",
+    string_group: str = "A-D-G-B",
+    tuning_str: str = DEFAULT_TUNING_STR,
+    direction: str = "asc",
+    octave_up: bool = True,
+    return_start: bool = True,
+    max_fret: int = 24,
+    seed: int = 42,
+) -> ChordWalk:
+    """Build a complete ascending or descending chord walk with optional Octave Up and return."""
+    rng = random.Random(seed)
+    tuning = parse_tuning(tuning_str)
+
+    if root.lower() == "auto":
+        root_pc = rng.randrange(12)
+        prefer_flats = root_pc in FLAT_KEYS
+        root_name = pc_to_name(root_pc, prefer_flats=prefer_flats)
+    else:
+        root_pc, root_name = parse_note_pc(root)
+        prefer_flats = ("b" in root_name) or (root_name in ("F",))
+
+    if quality.lower() == "auto":
+        quality = rng.choice(["maj7", "m7", "7", "m7b5"])
+    elif quality not in CHORD_FORMULAS:
+        raise ValueError(f"Unsupported chord quality {quality!r}. Choose from {list(CHORD_FORMULAS)}")
+
+    if voicing_type.lower() == "auto":
+        voicing_type = rng.choice(["drop2", "drop3"])
+    elif voicing_type not in ("drop2", "drop3"):
+        raise ValueError(f"Unsupported voicing {voicing_type!r}. Choose from ['drop2', 'drop3']")
+
+    group_name, group_indices = resolve_string_group(voicing_type, string_group, tuning, rng)
+
+    candidates = generate_candidate_voicings(
+        root_pc=root_pc,
+        quality=quality,
+        voicing_type=voicing_type,
+        tuning=tuning,
+        string_indices=group_indices,
+        prefer_flats=prefer_flats,
+        min_fret=1,
+        max_fret=max_fret,
+        max_span=4,
+    )
+
+    if len(candidates) < 4:
+        candidates = generate_candidate_voicings(
+            root_pc=root_pc,
+            quality=quality,
+            voicing_type=voicing_type,
+            tuning=tuning,
+            string_indices=group_indices,
+            prefer_flats=prefer_flats,
+            min_fret=0,
+            max_fret=max_fret,
+            max_span=5,
+        )
+
+    if len(candidates) < 4:
+        raise RuntimeError(
+            f"Could not find 4 distinct playable {voicing_type} voicings for "
+            f"{root_name}{quality} on {group_name} ({tuning.label})."
+        )
+
+    chosen_window: Optional[List[Voicing]] = None
+    fallback_window: Optional[List[Voicing]] = None
+    for start in range(len(candidates) - 3):
+        window = candidates[start : start + 4]
+        distinct_invs = {v.inversion_index for v in window}
+        if len(distinct_invs) < 4:
+            continue
+        if any(window[i + 1].avg_fret <= window[i].avg_fret for i in range(3)):
+            continue
+        if fallback_window is None:
+            fallback_window = window
+        if not octave_up or (window[0].max_fret + 12 <= max_fret):
+            chosen_window = window
+            break
+
+    base_cycle = chosen_window or fallback_window
+    if base_cycle is None:
+        seen = set()
+        base_cycle = []
+        for v in candidates:
+            if v.inversion_index not in seen:
+                seen.add(v.inversion_index)
+                base_cycle.append(v)
+            if len(base_cycle) == 4:
+                break
+
+    base_cycle.sort(key=lambda v: (v.avg_fret, v.min_fret))
+
+    labeled_asc: List[Voicing] = [
+        v.with_label(f"Shape {i + 1}") for i, v in enumerate(base_cycle)
+    ]
+
+    if direction == "asc":
+        steps = list(labeled_asc)
+        if octave_up and labeled_asc[0].max_fret + 12 <= max_fret:
+            oct_voicing = labeled_asc[0].shift_octave(1).with_label("Shape 1 - Octave Up")
+            steps.append(oct_voicing)
+        if return_start:
+            steps.append(labeled_asc[0].with_label("Shape 1"))
+    elif direction == "desc":
+        steps = []
+        if octave_up and labeled_asc[0].max_fret + 12 <= max_fret:
+            steps.append(labeled_asc[0].shift_octave(1).with_label("Shape 1 - Octave Up"))
+        steps.extend(reversed(labeled_asc))
+        if return_start:
+            steps.append(steps[0])
+    else:
+        raise ValueError(f"Direction must be 'asc' or 'desc', got {direction!r}")
+
+    return ChordWalk(
+        root=root_name,
+        root_pc=root_pc,
+        quality=quality,
+        voicing_type=voicing_type,
+        string_group_name=group_name,
+        string_indices=group_indices,
+        tuning=tuning,
+        direction=direction,
+        steps=tuple(steps),
+        seed=seed,
+    )
+EOF
+
+cat <<'EOF' > guitar-chord-walk/chordwalk/easing.py
+"""Easing functions and frame-by-frame timeline interpolation helpers."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+def clamp01(x: float) -> float:
+    return 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
+
+
+def ease_in_out_cubic(t: float) -> float:
+    """Smooth cubic ease-in-out on [0, 1]."""
+    t = clamp01(t)
+    if t < 0.5:
+        return 4.0 * t * t * t
+    u = -2.0 * t + 2.0
+    return 1.0 - (u * u * u) / 2.0
+
+
+def ease_out_cubic(t: float) -> float:
+    t = clamp01(t)
+    u = 1.0 - t
+    return 1.0 - u * u * u
+
+
+def lerp(a: float, b: float, t: float) -> float:
+    return a + (b - a) * t
+
+
+@dataclass(frozen=True)
+class StepState:
+    """Interpolated animation state at a single video frame."""
+
+    step_index: int
+    prev_index: int
+    transition_t: float
+    eased_t: float
+    hold_t: float
+    in_transition: bool
+    global_t: float
+
+
+class WalkTimeline:
+    """Splits a chord walk into step intervals with hold + eased transition windows."""
+
+    def __init__(
+        self,
+        num_steps: int,
+        step_duration: float = 1.25,
+        fps: int = 30,
+        transition_ratio: float = 0.42,
+        lead_in_hold: float = 0.35,
+    ) -> None:
+        if num_steps < 1:
+            raise ValueError("Timeline requires at least 1 step.")
+        self.num_steps = num_steps
+        self.step_duration = max(0.3, float(step_duration))
+        self.fps = int(fps)
+        self.transition_ratio = max(0.10, min(0.85, float(transition_ratio)))
+        self.transition_duration = self.step_duration * self.transition_ratio
+        self.lead_in_hold = max(0.0, float(lead_in_hold))
+        self.total_duration = self.lead_in_hold + self.num_steps * self.step_duration
+        self.total_frames = max(1, int(round(self.total_duration * self.fps)))
+
+    def state_at_frame(self, frame_idx: int) -> StepState:
+        t = frame_idx / float(self.fps)
+        global_t = clamp01(t / max(1e-6, self.total_duration))
+
+        if t < self.lead_in_hold:
+            return StepState(
+                step_index=0,
+                prev_index=0,
+                transition_t=1.0,
+                eased_t=1.0,
+                hold_t=clamp01(t / max(1e-6, self.lead_in_hold)),
+                in_transition=False,
+                global_t=global_t,
+            )
+
+        local = t - self.lead_in_hold
+        step_idx = int(local // self.step_duration)
+        if step_idx >= self.num_steps:
+            step_idx = self.num_steps - 1
+            step_t = self.step_duration
+        else:
+            step_t = local - step_idx * self.step_duration
+
+        if step_idx == 0:
+            hold_t = clamp01(step_t / max(1e-6, self.step_duration))
+            return StepState(
+                step_index=0,
+                prev_index=0,
+                transition_t=1.0,
+                eased_t=1.0,
+                hold_t=hold_t,
+                in_transition=False,
+                global_t=global_t,
+            )
+
+        if step_t < self.transition_duration:
+            raw = clamp01(step_t / max(1e-6, self.transition_duration))
+            return StepState(
+                step_index=step_idx,
+                prev_index=step_idx - 1,
+                transition_t=raw,
+                eased_t=ease_in_out_cubic(raw),
+                hold_t=0.0,
+                in_transition=True,
+                global_t=global_t,
+            )
+
+        hold_len = max(1e-6, self.step_duration - self.transition_duration)
+        return StepState(
+            step_index=step_idx,
+            prev_index=step_idx - 1,
+            transition_t=1.0,
+            eased_t=1.0,
+            hold_t=clamp01((step_t - self.transition_duration) / hold_len),
+            in_transition=False,
+            global_t=global_t,
+        )
+EOF
+
+cat <<'EOF' > guitar-chord-walk/chordwalk/textures.py
+"""Procedural CPU textures: dark slate-teal backdrop and wood-grain guitar neck strip."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+
+@dataclass(frozen=True)
+class NeckGeometry:
+    """Single source-of-truth dimensions for the pre-rendered supersampled neck texture."""
+
+    num_frets: int
+    supersample: int
+    margin_left: float
+    margin_right: float
+    fret_spacing: float
+    string_spacing: float
+    binding_pad: float
+    shadow_pad: float
+    num_strings: int = 6
+
+    @property
+    def board_top(self) -> float:
+        return self.shadow_pad
+
+    @property
+    def board_height(self) -> float:
+        return 2.0 * self.binding_pad + (self.num_strings - 1) * self.string_spacing
+
+    @property
+    def board_bottom(self) -> float:
+        return self.board_top + self.board_height
+
+    @property
+    def width(self) -> int:
+        return int(round(self.margin_left + self.num_frets * self.fret_spacing + self.margin_right))
+
+    @property
+    def height(self) -> int:
+        return int(round(self.board_height + 2.0 * self.shadow_pad))
+
+    def fret_x(self, fret_pos: float) -> float:
+        return self.margin_left + fret_pos * self.fret_spacing
+
+    def string_y(self, string_idx: int) -> float:
+        return self.board_top + self.binding_pad + ((self.num_strings - 1) - string_idx) * self.string_spacing
+
+
+def default_neck_geometry(width: int, num_frets: int = 24) -> NeckGeometry:
+    """Scale neck geometry cleanly relative to output frame width (designed for 1080x1920)."""
+    s = 2
+    scale = width / 1080.0
+    return NeckGeometry(
+        num_frets=num_frets,
+        supersample=s,
+        margin_left=220.0 * scale * s,
+        margin_right=240.0 * scale * s,
+        fret_spacing=128.0 * scale * s,
+        string_spacing=46.0 * scale * s,
+        binding_pad=32.0 * scale * s,
+        shadow_pad=76.0 * scale * s,
+        num_strings=6,
+    )
+
+
+def build_background(width: int, height: int, seed: int = 42) -> Image.Image:
+    """Pre-render a dark slate-to-teal gradient backdrop with subtle glow and dithering."""
+    rng = np.random.default_rng(seed)
+
+    y = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
+    x = np.linspace(0.0, 1.0, width, dtype=np.float32)[None, :]
+
+    diag = np.clip(0.55 * y + 0.45 * (1.0 - x), 0.0, 1.0)
+    top_col = np.array([15.0, 23.0, 34.0], dtype=np.float32)
+    mid_col = np.array([18.0, 50.0, 62.0], dtype=np.float32)
+    bot_col = np.array([10.0, 28.0, 36.0], dtype=np.float32)
+
+    t1 = np.clip(diag * 2.0, 0.0, 1.0)[..., None]
+    t2 = np.clip((diag - 0.5) * 2.0, 0.0, 1.0)[..., None]
+    rgb = np.where(
+        diag[..., None] < 0.5,
+        top_col * (1.0 - t1) + mid_col * t1,
+        mid_col * (1.0 - t2) + bot_col * t2,
+    )
+
+    glow = np.exp(-(((x - 0.52) / 0.58) ** 2 + ((y - 0.48) / 0.42) ** 2))
+    rgb += glow[..., None] * np.array([14.0, 56.0, 66.0], dtype=np.float32)
+
+    tr_glow = np.exp(-(((x - 0.86) / 0.38) ** 2 + ((y - 0.14) / 0.22) ** 2))
+    rgb += tr_glow[..., None] * np.array([6.0, 28.0, 36.0], dtype=np.float32)
+
+    dist = np.sqrt(((x - 0.5) / 0.68) ** 2 + ((y - 0.5) / 0.65) ** 2)
+    vignette = 1.0 - 0.38 * np.clip(dist - 0.35, 0.0, 1.2) ** 1.5
+    rgb *= vignette[..., None]
+
+    dither = (rng.random((height, width, 1), dtype=np.float32) - 0.5) * 1.4
+    rgb = np.clip(rgb + dither, 0.0, 255.0).astype(np.uint8)
+
+    alpha = np.full((height, width, 1), 255, dtype=np.uint8)
+    return Image.fromarray(np.concatenate([rgb, alpha], axis=2), mode="RGBA")
+
+
+def _generate_rosewood_texture(w: int, h: int, seed: int) -> np.ndarray:
+    """Procedural dark rosewood/ebony grain running lengthwise along the fretboard."""
+    rng = np.random.default_rng(seed + 101)
+    x = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+    y = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+
+    p1 = rng.uniform(0, 2 * np.pi)
+    p2 = rng.uniform(0, 2 * np.pi)
+    p3 = rng.uniform(0, 2 * np.pi)
+    warp = (
+        0.040 * np.sin(2.0 * np.pi * (x * 2.7 + 0.15) + p1)
+        + 0.018 * np.sin(2.0 * np.pi * (x * 6.3 + 0.42) + p2)
+        + 0.008 * np.cos(2.0 * np.pi * (x * 13.0) + p3)
+    )
+    yw = y + warp
+
+    grain = (
+        0.48 * np.sin(2.0 * np.pi * yw * 11.0 + rng.uniform(0, 6.28))
+        + 0.30 * np.sin(2.0 * np.pi * yw * 27.0 + rng.uniform(0, 6.28))
+        + 0.16 * np.sin(2.0 * np.pi * yw * 59.0 + rng.uniform(0, 6.28))
+    )
+    grain = (grain + 1.0) * 0.5
+
+    low_noise = rng.normal(0.0, 1.0, size=(h, max(8, w // 32))).astype(np.float32)
+    streaks = np.array(
+        Image.fromarray(np.clip((low_noise * 35 + 128), 0, 255).astype(np.uint8)).resize(
+            (w, h), Image.Resampling.BILINEAR
+        ),
+        dtype=np.float32,
+    ) / 255.0
+
+    blend = np.clip(0.68 * grain + 0.32 * streaks, 0.0, 1.0)
+
+    dark = np.array([29.0, 21.0, 18.0], dtype=np.float32)
+    light = np.array([68.0, 46.0, 35.0], dtype=np.float32)
+    rgb = dark * (1.0 - blend[..., None]) + light * blend[..., None]
+
+    crown = np.exp(-((y - 0.38) / 0.42) ** 2)
+    edge_dark = 1.0 - 0.34 * np.clip(np.abs(y - 0.5) * 2.0, 0.0, 1.0) ** 2.1
+    rgb = rgb * edge_dark[..., None] + crown[..., None] * np.array([10.0, 8.0, 7.0], dtype=np.float32)
+
+    return np.clip(rgb, 0.0, 255.0).astype(np.uint8)
+
+
+def build_neck_strip(geom: NeckGeometry, seed: int = 42) -> Image.Image:
+    """Pre-render the full guitar fretboard strip (frets 0..N) with shadow, grain, inlays, wires, and strings."""
+    W, H = geom.width, geom.height
+    s = geom.supersample
+    top = int(round(geom.board_top))
+    bot = int(round(geom.board_bottom))
+    board_h = bot - top
+    nut_x = int(round(geom.fret_x(0.0)))
+    end_x = int(round(geom.fret_x(geom.num_frets + 0.35)))
+
+    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+
+    shadow_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow_layer)
+    sd.rounded_rectangle(
+        [0, top + 12 * s, end_x, bot + 22 * s],
+        radius=12 * s,
+        fill=(2, 8, 12, 185),
+    )
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=18 * s))
+    canvas.alpha_composite(shadow_layer)
+
+    hd = ImageDraw.Draw(canvas)
+    hd.rectangle([0, top, nut_x, bot], fill=(17, 19, 23, 255))
+
+    wood_w = max(1, end_x - nut_x)
+    wood_arr = _generate_rosewood_texture(wood_w, board_h, seed=seed)
+    wood_img = Image.fromarray(wood_arr, mode="RGB").convert("RGBA")
+    canvas.paste(wood_img, (nut_x, top))
+
+    draw = ImageDraw.Draw(canvas, "RGBA")
+
+    bind_h = max(3, int(round(5.0 * s)))
+    draw.rectangle([0, top, end_x, top + bind_h], fill=(168, 158, 142, 235))
+    draw.rectangle([0, top + bind_h, end_x, top + bind_h + 2 * s], fill=(22, 18, 16, 130))
+    draw.rectangle([0, bot - bind_h, end_x, bot], fill=(128, 120, 108, 240))
+    draw.rectangle([0, bot - bind_h - 2 * s, end_x, bot - bind_h], fill=(14, 11, 10, 150))
+    draw.rectangle([end_x - 4 * s, top, end_x, bot], fill=(18, 15, 14, 245))
+
+    single_inlays = {3, 5, 7, 9, 15, 17, 19, 21}
+    double_inlays = {12, 24}
+    inlay_r = 12.5 * s
+    mid_y = (top + bot) * 0.5
+    double_off = geom.string_spacing * 1.48
+
+    def _draw_pearl_dot(cx: float, cy: float, r: float) -> None:
+        draw.ellipse([cx - r - 1.5 * s, cy - r - 1.5 * s, cx + r + 1.5 * s, cy + r + 1.5 * s], fill=(16, 12, 10, 160))
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(208, 216, 216, 225))
+        hr = r * 0.58
+        draw.ellipse([cx - hr - r * 0.14, cy - hr - r * 0.16, cx + hr - r * 0.14, cy + hr - r * 0.16], fill=(242, 247, 246, 125))
+
+    for fret in range(1, geom.num_frets + 1):
+        cx = geom.fret_x(fret - 0.5)
+        if fret in single_inlays:
+            _draw_pearl_dot(cx, mid_y, inlay_r)
+        elif fret in double_inlays:
+            _draw_pearl_dot(cx, mid_y - double_off, inlay_r * 0.96)
+            _draw_pearl_dot(cx, mid_y + double_off, inlay_r * 0.96)
+
+    wire_half = 3.3 * s
+    for fret in range(1, geom.num_frets + 1):
+        fx = geom.fret_x(float(fret))
+        draw.rectangle([fx - wire_half - 2 * s, top + bind_h, fx + wire_half + 4 * s, bot - bind_h], fill=(8, 6, 5, 115))
+        draw.rectangle([fx - wire_half, top + bind_h, fx + wire_half, bot - bind_h], fill=(148, 158, 166, 255))
+        draw.rectangle([fx - wire_half * 0.55, top + bind_h, fx + wire_half * 0.25, bot - bind_h], fill=(235, 242, 248, 245))
+
+    nut_half = 9.0 * s
+    draw.rectangle([nut_x - nut_half, top + bind_h * 0.5, nut_x + nut_half + 3 * s, bot - bind_h * 0.5], fill=(8, 7, 6, 150))
+    draw.rectangle([nut_x - nut_half, top + bind_h * 0.5, nut_x + nut_half, bot - bind_h * 0.5], fill=(224, 214, 194, 255))
+    draw.rectangle([nut_x - nut_half * 0.35, top + bind_h * 0.5, nut_x + nut_half * 0.25, bot - bind_h * 0.5], fill=(248, 244, 232, 240))
+
+    string_widths = [6.4, 5.2, 4.2, 3.2, 2.4, 1.9]
+    string_colors = [
+        (196, 184, 162, 245),
+        (202, 192, 174, 245),
+        (208, 200, 186, 245),
+        (214, 220, 224, 245),
+        (220, 226, 230, 245),
+        (226, 232, 236, 245),
+    ]
+    for idx in range(geom.num_strings):
+        sy = geom.string_y(idx)
+        half_w = (string_widths[idx] * s) * 0.5
+        col = string_colors[idx]
+        draw.rectangle([0, sy + half_w + 1.5 * s, end_x, sy + half_w + 6.5 * s], fill=(6, 4, 3, 105))
+        draw.rectangle([0, sy - half_w, end_x, sy + half_w], fill=col)
+        draw.rectangle([0, sy - half_w * 0.6, end_x, sy - half_w * 0.05], fill=(252, 254, 255, 220))
+
+    return canvas
+EOF
+
+cat <<'EOF' > guitar-chord-walk/chordwalk/renderer.py
+"""High-precision frame renderer: affine neck scroll, glowing dots, header & chord-grid overlays."""
+
+from __future__ import annotations
+
+import math
+import os
+from typing import Dict, List, Optional, Tuple
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from .easing import StepState, clamp01, lerp
+from .music import ChordWalk, Voicing
+from .textures import NeckGeometry, build_background, build_neck_strip, default_neck_geometry
+
+ROOT_COLOR = (245, 166, 35)
+TONE_COLOR = (56, 226, 198)
+TEXT_WHITE = (244, 248, 250)
+TEXT_MUTED = (162, 194, 204)
+CARD_BG = (13, 28, 36, 218)
+CARD_BORDER = (62, 168, 178, 130)
+
+
+def _find_font_path(bold: bool = False) -> Optional[str]:
+    if bold:
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "/System/Library/Fonts/SFNSDisplay-Bold.otf",
+            "/Library/Fonts/Arial Bold.ttf",
+            "C:\\Windows\\Fonts\\arialbd.ttf",
+            "C:\\Windows\\Fonts\\segoeuib.ttf",
+        ]
+    else:
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/SFNSDisplay-Regular.otf",
+            "/Library/Fonts/Arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "C:\\Windows\\Fonts\\segoeui.ttf",
+        ]
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    path = _find_font_path(bold=bold)
+    if path:
+        return ImageFont.truetype(path, size=size)
+    return ImageFont.load_default()
+
+
+def _scale_alpha(img: Image.Image, factor: float) -> Image.Image:
+    factor = clamp01(factor)
+    if factor >= 0.999:
+        return img
+    out = img.copy()
+    a = out.getchannel("A").point(lambda v: int(v * factor))
+    out.putalpha(a)
+    return out
+
+
+def _blend_rgb(c1: Tuple[int, int, int], c2: Tuple[int, int, int], t: float) -> Tuple[int, int, int]:
+    t = clamp01(t)
+    return (
+        int(round(lerp(c1[0], c2[0], t))),
+        int(round(lerp(c1[1], c2[1], t))),
+        int(round(lerp(c1[2], c2[2], t))),
+    )
+
+
+class ChordWalkRenderer:
+    """CPU frame compositor with pre-rendered textures, cached cards, and exact fret projection."""
+
+    def __init__(
+        self,
+        walk: ChordWalk,
+        width: int = 1080,
+        height: int = 1920,
+        angle_deg: float = -27.0,
+        num_frets: int = 24,
+        seed: int = 42,
+    ) -> None:
+        self.walk = walk
+        self.width = int(width)
+        self.height = int(height)
+        self.scale = self.width / 1080.0
+        self.angle_rad = math.radians(angle_deg)
+        self.cos_t = math.cos(self.angle_rad)
+        self.sin_t = math.sin(self.angle_rad)
+
+        self.anchor_x = self.width * 0.50
+        self.anchor_y = self.height * 0.50
+
+        self.geom: NeckGeometry = default_neck_geometry(self.width, num_frets=num_frets)
+        self.neck_scale = 1.0 / self.geom.supersample
+
+        self.background = build_background(self.width, self.height, seed=seed)
+        self.neck_strip = build_neck_strip(self.geom, seed=seed)
+
+        self.font_title = _load_font(max(20, int(106 * self.scale)), bold=True)
+        self.font_shape = _load_font(max(14, int(42 * self.scale)), bold=True)
+        self.font_sub = _load_font(max(11, int(27 * self.scale)), bold=False)
+        self.font_fret_num = _load_font(max(10, int(27 * self.scale)), bold=True)
+        self.font_dot = _load_font(max(10, int(26 * self.scale)), bold=True)
+        self.font_card_title = _load_font(max(12, int(34 * self.scale)), bold=True)
+        self.font_card_meta = _load_font(max(10, int(23 * self.scale)), bold=True)
+        self.font_card_note = _load_font(max(9, int(20 * self.scale)), bold=True)
+        self.font_card_tab = _load_font(max(10, int(24 * self.scale)), bold=True)
+
+        self._glow_cache: Dict[Tuple[Tuple[int, int, int], int], Image.Image] = {}
+        self.header_pos = (0, 0)
+        self.card_pos = (int(56 * self.scale), int(self.height - 462 * self.scale))
+
+        self.header_cache: List[Image.Image] = [
+            self._build_header_overlay(step, idx) for idx, step in enumerate(walk.steps)
+        ]
+        self.card_cache: List[Image.Image] = [
+            self._build_chord_card(step) for step in walk.steps
+        ]
+
+    def neck_to_screen(self, fret_pos: float, neck_y_local: float, cam_fret: float) -> Tuple[float, float]:
+        dx = self.geom.fret_x(fret_pos) - self.geom.fret_x(cam_fret)
+        dy = neck_y_local - (self.geom.height * 0.5)
+        sx = self.anchor_x + self.neck_scale * (dx * self.cos_t - dy * self.sin_t)
+        sy = self.anchor_y + self.neck_scale * (dx * self.sin_t + dy * self.cos_t)
+        return sx, sy
+
+    def _affine_matrix(self, cam_fret: float) -> Tuple[float, float, float, float, float, float]:
+        s = self.neck_scale
+        c = self.cos_t
+        st = self.sin_t
+        xc = self.geom.fret_x(cam_fret)
+        yc = self.geom.height * 0.5
+        a = c / s
+        b = st / s
+        cc = xc - (c * self.anchor_x + st * self.anchor_y) / s
+        d = -st / s
+        e = c / s
+        f = yc + (st * self.anchor_x - c * self.anchor_y) / s
+        return (a, b, cc, d, e, f)
+
+    def _get_glow_sprite(self, color: Tuple[int, int, int], radius: int) -> Image.Image:
+        key = (color, radius)
+        cached = self._glow_cache.get(key)
+        if cached is not None:
+            return cached
+
+        pad = int(radius * 1.45)
+        size = (radius + pad) * 2
+        cx = cy = size // 2
+        sprite = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+
+        glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(glow)
+        gr = int(radius * 1.32)
+        gd.ellipse([cx - gr, cy - gr, cx + gr, cy + gr], fill=(*color, 175))
+        glow = glow.filter(ImageFilter.GaussianBlur(radius=max(2, radius * 0.55)))
+        sprite.alpha_composite(glow)
+
+        sh = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(sh)
+        sr = radius + int(2 * self.scale)
+        sd.ellipse([cx - sr, cy - sr + int(3 * self.scale), cx + sr, cy + sr + int(3 * self.scale)], fill=(4, 10, 14, 170))
+        sh = sh.filter(ImageFilter.GaussianBlur(radius=max(1, radius * 0.18)))
+        sprite.alpha_composite(sh)
+
+        ss = 2
+        s_size = size * ss
+        sc = s_size // 2
+        m = Image.new("RGBA", (s_size, s_size), (0, 0, 0, 0))
+        md = ImageDraw.Draw(m)
+        rr = radius * ss
+        md.ellipse([sc - rr, sc - rr, sc + rr, sc + rr], fill=(248, 252, 252, 255))
+        inner = max(2, rr - int(3.2 * self.scale * ss))
+        md.ellipse([sc - inner, sc - inner, sc + inner, sc + inner], fill=(*color, 255))
+        hl_w = int(inner * 0.62)
+        hl_h = int(inner * 0.34)
+        hl_y = sc - int(inner * 0.42)
+        md.ellipse([sc - hl_w, hl_y - hl_h, sc + hl_w, hl_y + hl_h], fill=(255, 255, 255, 70))
+
+        sprite.alpha_composite(m.resize((size, size), Image.Resampling.LANCZOS))
+        self._glow_cache[key] = sprite
+        return sprite
+
+    def _build_header_overlay(self, voicing: Voicing, step_idx: int) -> Image.Image:
+        ov_w = self.width
+        ov_h = int(430 * self.scale)
+        img = Image.new("RGBA", (ov_w, ov_h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img, "RGBA")
+
+        right_x = self.width - int(66 * self.scale)
+        y_top = int(96 * self.scale)
+
+        chord_text = self.walk.chord_name
+        bbox = draw.textbbox((0, 0), chord_text, font=self.font_title)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        tx = right_x - tw
+        draw.text((tx + int(2 * self.scale), y_top + int(4 * self.scale)), chord_text, font=self.font_title, fill=(4, 12, 18, 165))
+        draw.text((tx, y_top), chord_text, font=self.font_title, fill=(*TEXT_WHITE, 255))
+
+        shape_y = y_top + th + int(28 * self.scale)
+        shape_text = voicing.shape_label
+        sb = draw.textbbox((0, 0), shape_text, font=self.font_shape)
+        sw, sh = sb[2] - sb[0], sb[3] - sb[1]
+        accent = ROOT_COLOR if "Octave Up" in shape_text else TONE_COLOR
+        draw.text((right_x - sw + int(1 * self.scale), shape_y + int(2 * self.scale)), shape_text, font=self.font_shape, fill=(4, 12, 18, 150))
+        draw.text((right_x - sw, shape_y), shape_text, font=self.font_shape, fill=(*accent, 255))
+
+        bar_y = shape_y + sh + int(22 * self.scale)
+        bar_w = max(int(120 * self.scale), min(int(360 * self.scale), sw))
+        draw.rounded_rectangle(
+            [right_x - bar_w, bar_y, right_x, bar_y + max(2, int(4 * self.scale))],
+            radius=max(1, int(2 * self.scale)),
+            fill=(*accent, 220),
+        )
+
+        roles_str = "–".join(voicing.roles)
+        meta_text = f"{self.walk.voicing_label}  •  {self.walk.group_display}  •  {roles_str}"
+        mb = draw.textbbox((0, 0), meta_text, font=self.font_sub)
+        mw, mh = mb[2] - mb[0], mb[3] - mb[1]
+        meta_y = bar_y + int(20 * self.scale)
+        draw.text((right_x - mw, meta_y), meta_text, font=self.font_sub, fill=(*TEXT_MUTED, 235))
+
+        dots_y = meta_y + mh + int(28 * self.scale)
+        n = len(self.walk.steps)
+        gap = int(20 * self.scale)
+        r_active = int(7 * self.scale)
+        r_idle = int(5 * self.scale)
+        start_x = right_x - (n - 1) * gap - r_active
+        for i in range(n):
+            cx = start_x + i * gap
+            if i == step_idx:
+                draw.ellipse([cx - r_active, dots_y - r_active, cx + r_active, dots_y + r_active], fill=(*accent, 255))
+            elif i < step_idx:
+                draw.ellipse([cx - r_idle, dots_y - r_idle, cx + r_idle, dots_y + r_idle], fill=(*TEXT_MUTED, 210))
+            else:
+                draw.ellipse([cx - r_idle, dots_y - r_idle, cx + r_idle, dots_y + r_idle], fill=(70, 108, 120, 155))
+
+        return img
+
+    def _build_chord_card(self, voicing: Voicing) -> Image.Image:
+        card_w = int(410 * self.scale)
+        card_h = int(406 * self.scale)
+        img = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img, "RGBA")
+
+        radius = int(26 * self.scale)
+        draw.rounded_rectangle([0, 0, card_w - 1, card_h - 1], radius=radius, fill=CARD_BG, outline=CARD_BORDER, width=max(1, int(2.5 * self.scale)))
+
+        pad_x = int(28 * self.scale)
+        header_y = int(20 * self.scale)
+        draw.text((pad_x, header_y), self.walk.chord_name, font=self.font_card_title, fill=(*TEXT_WHITE, 255))
+
+        shape_badge = voicing.shape_label.replace(" - Octave Up", " • 8va")
+        sb = draw.textbbox((0, 0), shape_badge, font=self.font_card_meta)
+        badge_col = ROOT_COLOR if "Octave Up" in voicing.shape_label else TONE_COLOR
+        draw.text((card_w - pad_x - (sb[2] - sb[0]), header_y + int(7 * self.scale)), shape_badge, font=self.font_card_meta, fill=(*badge_col, 240))
+
+        div_y = int(68 * self.scale)
+        draw.line([(pad_x, div_y), (card_w - pad_x, div_y)], fill=(78, 132, 146, 95), width=max(1, int(1.5 * self.scale)))
+
+        num_rows = 5
+        num_str = self.walk.tuning.num_strings
+        full_frets = voicing.full_string_frets(num_str)
+        nz_frets = [f for f in full_frets if f is not None and f > 0]
+        base_fret = 1 if (not nz_frets or max(nz_frets) <= 5) else min(nz_frets)
+
+        grid_left = int(92 * self.scale)
+        grid_right = card_w - int(46 * self.scale)
+        grid_top = int(116 * self.scale)
+        grid_bottom = int(316 * self.scale)
+        sx_step = (grid_right - grid_left) / float(num_str - 1)
+        sy_step = (grid_bottom - grid_top) / float(num_rows)
+
+        for r in range(num_rows + 1):
+            y = grid_top + r * sy_step
+            is_nut = (r == 0 and base_fret == 1)
+            lw = int((7 if is_nut else 2) * self.scale)
+            col = (224, 232, 234, 240) if is_nut else (106, 146, 158, 175)
+            draw.line([(grid_left, y), (grid_right, y)], fill=col, width=max(1, lw))
+
+        for s_idx in range(num_str):
+            x = grid_left + s_idx * sx_step
+            lw = max(1, int((3.4 - s_idx * 0.35) * self.scale))
+            draw.line([(x, grid_top), (x, grid_bottom)], fill=(150, 182, 192, 195), width=lw)
+
+        if base_fret > 1:
+            fr_label = f"{base_fret}fr"
+            fb = draw.textbbox((0, 0), fr_label, font=self.font_card_meta)
+            fy = grid_top + sy_step * 0.5 - (fb[3] - fb[1]) * 0.5 - fb[1]
+            draw.text((grid_left - int(18 * self.scale) - (fb[2] - fb[0]), fy), fr_label, font=self.font_card_meta, fill=(*TEXT_WHITE, 235))
+
+        sym_y = grid_top - int(24 * self.scale)
+        xr = int(7.5 * self.scale)
+        for s_idx, f_val in enumerate(full_frets):
+            cx = grid_left + s_idx * sx_step
+            if f_val is None:
+                lw = max(1, int(2.2 * self.scale))
+                draw.line([(cx - xr, sym_y - xr), (cx + xr, sym_y + xr)], fill=(138, 168, 178, 195), width=lw)
+                draw.line([(cx - xr, sym_y + xr), (cx + xr, sym_y - xr)], fill=(138, 168, 178, 195), width=lw)
+            elif f_val == 0:
+                draw.ellipse([cx - xr, sym_y - xr, cx + xr, sym_y + xr], outline=(*TEXT_WHITE, 235), width=max(1, int(2.2 * self.scale)))
+
+        voice_lookup = {s: (f, name, role) for s, f, name, role in zip(voicing.strings, voicing.frets, voicing.note_names, voicing.roles)}
+        dot_r = int(17.5 * self.scale)
+        for s_idx, (f_val, n_name, role) in voice_lookup.items():
+            if f_val <= 0:
+                continue
+            row_offset = (f_val - base_fret) + 0.5
+            if 0.0 <= row_offset <= num_rows:
+                cx = grid_left + s_idx * sx_step
+                cy = grid_top + row_offset * sy_step
+                col = ROOT_COLOR if role == "R" else TONE_COLOR
+                draw.ellipse([cx - dot_r - 2, cy - dot_r - 2, cx + dot_r + 2, cy + dot_r + 2], fill=(246, 250, 250, 240))
+                draw.ellipse([cx - dot_r, cy - dot_r, cx + dot_r, cy + dot_r], fill=(*col, 255))
+                nb = draw.textbbox((0, 0), n_name, font=self.font_card_note)
+                nw, nh = nb[2] - nb[0], nb[3] - nb[1]
+                draw.text((cx - nw * 0.5 - nb[0], cy - nh * 0.5 - nb[1]), n_name, font=self.font_card_note, fill=(10, 18, 24, 255))
+
+        footer_y = int(340 * self.scale)
+        tab_str = voicing.tab_string(num_str)
+        draw.text((pad_x, footer_y), tab_str, font=self.font_card_tab, fill=(*TEXT_WHITE, 235))
+
+        notes_str = "–".join(voicing.note_names)
+        nb = draw.textbbox((0, 0), notes_str, font=self.font_card_meta)
+        draw.text((card_w - pad_x - (nb[2] - nb[0]), footer_y + int(1 * self.scale)), notes_str, font=self.font_card_meta, fill=(*TEXT_MUTED, 230))
+
+        return img
+
+    def _draw_fret_numbers(self, frame: Image.Image, cam_fret: float, active_min: float, active_max: float) -> None:
+        draw = ImageDraw.Draw(frame, "RGBA")
+        label_y_local = self.geom.board_bottom + 42.0 * self.scale * self.geom.supersample
+
+        for fret in range(1, self.geom.num_frets + 1):
+            sx, sy = self.neck_to_screen(fret - 0.5, label_y_local, cam_fret)
+            if sx < -50 or sx > self.width + 50 or sy < -50 or sy > self.height + 50:
+                continue
+            in_chord = (active_min - 0.45) <= fret <= (active_max + 0.45)
+            txt = str(fret)
+            bb = draw.textbbox((0, 0), txt, font=self.font_fret_num)
+            tw, th = bb[2] - bb[0], bb[3] - bb[1]
+            tx = sx - tw * 0.5 - bb[0]
+            ty = sy - th * 0.5 - bb[1]
+            col = (*TEXT_WHITE, 245) if in_chord else (168, 198, 208, 170)
+            draw.text((tx + 1, ty + 2), txt, font=self.font_fret_num, fill=(4, 12, 18, 160))
+            draw.text((tx, ty), txt, font=self.font_fret_num, fill=col)
+
+    def _draw_active_notes(
+        self,
+        frame: Image.Image,
+        prev_v: Voicing,
+        curr_v: Voicing,
+        state: StepState,
+        cam_fret: float,
+    ) -> None:
+        base_r = int(24.5 * self.scale)
+        if not state.in_transition and state.hold_t < 0.35:
+            p = state.hold_t / 0.35
+            ring_draw = ImageDraw.Draw(frame, "RGBA")
+            ring_r = base_r + int(p * 26.0 * self.scale)
+            ring_alpha = int((1.0 - p) * 140)
+            for s_idx, f_val, role in zip(curr_v.strings, curr_v.frets, curr_v.roles):
+                f_pos = -0.35 if f_val == 0 else f_val - 0.5
+                sx, sy = self.neck_to_screen(f_pos, self.geom.string_y(s_idx), cam_fret)
+                col = ROOT_COLOR if role == "R" else TONE_COLOR
+                ring_draw.ellipse(
+                    [sx - ring_r, sy - ring_r, sx + ring_r, sy + ring_r],
+                    outline=(*col, ring_alpha),
+                    width=max(2, int(3.0 * self.scale)),
+                )
+
+        if state.in_transition and state.eased_t < 0.72:
+            ghost_alpha = int((1.0 - state.eased_t / 0.72) * 95)
+            gd = ImageDraw.Draw(frame, "RGBA")
+            gr = int(base_r * 0.90)
+            for s_idx, f_val, role in zip(prev_v.strings, prev_v.frets, prev_v.roles):
+                f_pos = -0.35 if f_val == 0 else f_val - 0.5
+                sx, sy = self.neck_to_screen(f_pos, self.geom.string_y(s_idx), cam_fret)
+                col = ROOT_COLOR if role == "R" else TONE_COLOR
+                gd.ellipse([sx - gr, sy - gr, sx + gr, sy + gr], outline=(*col, ghost_alpha), width=max(2, int(2.5 * self.scale)))
+
+        text_draw = ImageDraw.Draw(frame, "RGBA")
+        t = state.eased_t
+        for i in range(len(curr_v.strings)):
+            s_idx = curr_v.strings[i]
+            f_prev = prev_v.frets[i]
+            f_curr = curr_v.frets[i]
+            p_pos = -0.35 if f_prev == 0 else f_prev - 0.5
+            c_pos = -0.35 if f_curr == 0 else f_curr - 0.5
+            f_pos = lerp(p_pos, c_pos, t)
+
+            sx, sy = self.neck_to_screen(f_pos, self.geom.string_y(s_idx), cam_fret)
+
+            prev_col = ROOT_COLOR if prev_v.roles[i] == "R" else TONE_COLOR
+            curr_col = ROOT_COLOR if curr_v.roles[i] == "R" else TONE_COLOR
+            use_curr_label = (not state.in_transition) or (t >= 0.5)
+            col = curr_col if (not state.in_transition) else _blend_rgb(prev_col, curr_col, t)
+            qcol = (col[0] // 8 * 8, col[1] // 8 * 8, col[2] // 8 * 8) if state.in_transition else col
+
+            sprite = self._get_glow_sprite(qcol, base_r)
+            frame.alpha_composite(sprite, dest=(int(round(sx - sprite.width * 0.5)), int(round(sy - sprite.height * 0.5))))
+
+            n_name = curr_v.note_names[i] if use_curr_label else prev_v.note_names[i]
+            nb = text_draw.textbbox((0, 0), n_name, font=self.font_dot)
+            nw, nh = nb[2] - nb[0], nb[3] - nb[1]
+            text_draw.text(
+                (sx - nw * 0.5 - nb[0], sy - nh * 0.5 - nb[1]),
+                n_name,
+                font=self.font_dot,
+                fill=(10, 18, 24, 255),
+            )
+
+    def _composite_crossfade(
+        self,
+        frame: Image.Image,
+        prev_img: Image.Image,
+        curr_img: Image.Image,
+        base_pos: Tuple[int, int],
+        state: StepState,
+        slide_px: int = 0,
+    ) -> None:
+        if not state.in_transition:
+            frame.alpha_composite(curr_img, dest=base_pos)
+            return
+
+        t = state.eased_t
+        out_alpha = clamp01(1.0 - t * 1.45)
+        in_alpha = clamp01((t - 0.25) / 0.75)
+
+        if out_alpha > 0.01:
+            oy = int(round(-slide_px * t))
+            frame.alpha_composite(_scale_alpha(prev_img, out_alpha), dest=(base_pos[0], base_pos[1] + oy))
+        if in_alpha > 0.01:
+            iy = int(round(slide_px * (1.0 - t)))
+            frame.alpha_composite(_scale_alpha(curr_img, in_alpha), dest=(base_pos[0], base_pos[1] + iy))
+
+    def _draw_progress_bar(self, frame: Image.Image, global_t: float) -> None:
+        draw = ImageDraw.Draw(frame, "RGBA")
+        h = max(3, int(6 * self.scale))
+        y = self.height - h
+        draw.rectangle([0, y, self.width, self.height], fill=(24, 52, 62, 140))
+        fill_w = int(round(self.width * clamp01(global_t)))
+        if fill_w > 0:
+            draw.rectangle([0, y, fill_w, self.height], fill=(*TONE_COLOR, 225))
+
+    def render_frame(self, state: StepState) -> Image.Image:
+        prev_v = self.walk.steps[state.prev_index]
+        curr_v = self.walk.steps[state.step_index]
+
+        cam_fret = lerp(prev_v.center_fret_pos, curr_v.center_fret_pos, state.eased_t)
+        active_min = lerp(float(prev_v.min_fret), float(curr_v.min_fret), state.eased_t)
+        active_max = lerp(float(prev_v.max_fret), float(curr_v.max_fret), state.eased_t)
+
+        frame = self.background.copy()
+
+        matrix = self._affine_matrix(cam_fret)
+        neck_layer = self.neck_strip.transform(
+            (self.width, self.height),
+            Image.Transform.AFFINE,
+            matrix,
+            resample=Image.Resampling.BILINEAR,
+        )
+        frame.alpha_composite(neck_layer)
+
+        self._draw_fret_numbers(frame, cam_fret, active_min, active_max)
+        self._draw_active_notes(frame, prev_v, curr_v, state, cam_fret)
+
+        self._composite_crossfade(
+            frame,
+            self.header_cache[state.prev_index],
+            self.header_cache[state.step_index],
+            self.header_pos,
+            state,
+            slide_px=int(18 * self.scale),
+        )
+
+        self._composite_crossfade(
+            frame,
+            self.card_cache[state.prev_index],
+            self.card_cache[state.step_index],
+            self.card_pos,
+            state,
+            slide_px=int(14 * self.scale),
+        )
+
+        self._draw_progress_bar(frame, state.global_t)
+        return frame
+EOF
+
+cat <<'EOF' > guitar-chord-walk/chordwalk/audio.py
+"""Optional pure-NumPy plucked guitar chord synthesizer (Karplus-Strong) for --audio."""
+
+from __future__ import annotations
+
+import wave
+from pathlib import Path
+
+import numpy as np
+
+from .easing import WalkTimeline
+from .music import ChordWalk
+
+
+def _karplus_strong_pluck(
+    freq: float,
+    duration_sec: float,
+    sample_rate: int,
+    rng: np.random.Generator,
+    decay: float = 0.9965,
+) -> np.ndarray:
+    n_samples = max(1, int(duration_sec * sample_rate))
+    period = max(2, int(round(sample_rate / max(30.0, freq))))
+
+    buf = rng.uniform(-1.0, 1.0, period).astype(np.float32)
+    buf = 0.5 * (buf + np.roll(buf, 1))
+
+    out = np.zeros(n_samples, dtype=np.float32)
+    pos = 0
+    for i in range(n_samples):
+        val = buf[pos]
+        out[i] = val
+        next_pos = (pos + 1) % period
+        buf[pos] = decay * 0.5 * (val + buf[next_pos])
+        pos = next_pos
+
+    atk = min(int(0.004 * sample_rate), n_samples // 4)
+    if atk > 1:
+        out[:atk] *= np.linspace(0.0, 1.0, atk, dtype=np.float32)
+    rel = min(int(0.14 * sample_rate), n_samples // 2)
+    if rel > 1:
+        out[-rel:] *= np.linspace(1.0, 0.0, rel, dtype=np.float32)
+    return out
+
+
+def render_walk_audio_wav(
+    walk: ChordWalk,
+    timeline: WalkTimeline,
+    out_wav: str | Path,
+    sample_rate: int = 44100,
+) -> Path:
+    rng = np.random.default_rng(walk.seed + 777)
+    total_samples = int(round(timeline.total_duration * sample_rate)) + sample_rate // 10
+    mix = np.zeros(total_samples, dtype=np.float32)
+
+    for step_idx, voicing in enumerate(walk.steps):
+        if step_idx == 0:
+            onset_sec = 0.05
+            sustain = timeline.lead_in_hold + timeline.step_duration * 1.15
+        else:
+            onset_sec = timeline.lead_in_hold + step_idx * timeline.step_duration + timeline.transition_duration * 0.55
+            sustain = timeline.step_duration * 1.20
+
+        for voice_i, midi in enumerate(voicing.midi_notes):
+            freq = 440.0 * (2.0 ** ((midi - 69) / 12.0))
+            strum_offset = onset_sec + voice_i * 0.028
+            start = int(round(strum_offset * sample_rate))
+            if start >= total_samples:
+                continue
+            tone = _karplus_strong_pluck(freq, sustain, sample_rate, rng, decay=0.9968)
+            end = min(total_samples, start + tone.shape[0])
+            mix[start:end] += tone[: end - start] * 0.28
+
+    peak = float(np.max(np.abs(mix))) if mix.size else 1.0
+    if peak > 1e-6:
+        mix = mix / peak * 0.82
+
+    pcm16 = np.clip(mix * 32767.0, -32768, 32767).astype(np.int16)
+    path = Path(out_wav)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16.tobytes())
+    return path
+EOF
+
+cat <<'EOF' > guitar-chord-walk/chordwalk/encoder.py
+"""FFmpeg raw RGBA stdin pipe encoder."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Iterable, Optional
+
+from PIL import Image
+
+
+class FFmpegEncoder:
+    """Streams raw RGBA frames directly over stdin into FFmpeg H.264 output."""
+
+    def __init__(
+        self,
+        out_path: str | Path,
+        width: int = 1080,
+        height: int = 1920,
+        fps: int = 30,
+        preset: str = "fast",
+        crf: int = 18,
+        audio_path: Optional[str | Path] = None,
+    ) -> None:
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin is None:
+            raise RuntimeError(
+                "FFmpeg binary not found on PATH. Install ffmpeg to encode MP4 videos."
+            )
+
+        self.out_path = str(out_path)
+        self.width = int(width)
+        self.height = int(height)
+        self.fps = int(fps)
+
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-f", "rawvideo",
+            "-pix_fmt", "rgba",
+            "-s", f"{self.width}x{self.height}",
+            "-r", str(self.fps),
+            "-i", "-",
+        ]
+
+        if audio_path is not None:
+            cmd.extend(["-i", str(audio_path)])
+
+        cmd.extend([
+            "-c:v", "libx264",
+            "-preset", preset,
+            "-crf", str(crf),
+            "-pix_fmt", "yuv420p",
+        ])
+
+        if audio_path is not None:
+            cmd.extend(["-c:a", "aac", "-b:a", "160k", "-shortest"])
+
+        cmd.append(self.out_path)
+        self.cmd = cmd
+        self._proc: Optional[subprocess.Popen[bytes]] = None
+
+    def __enter__(self) -> "FFmpegEncoder":
+        self._proc = subprocess.Popen(
+            self.cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        return self
+
+    def write_frame(self, frame: Image.Image) -> None:
+        if self._proc is None or self._proc.stdin is None:
+            raise RuntimeError("FFmpegEncoder is not open.")
+        if frame.mode != "RGBA":
+            frame = frame.convert("RGBA")
+        if frame.size != (self.width, self.height):
+            raise ValueError(f"Expected frame size {(self.width, self.height)}, got {frame.size}")
+        try:
+            self._proc.stdin.write(frame.tobytes())
+        except BrokenPipeError as exc:
+            err = self._proc.stderr.read().decode("utf-8", errors="replace") if self._proc.stderr else ""
+            raise RuntimeError(f"FFmpeg pipe closed unexpectedly:\n{err}") from exc
+
+    def encode_frames(self, frames: Iterable[Image.Image]) -> None:
+        for frame in frames:
+            self.write_frame(frame)
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self._proc is None:
+            return
+        stderr_out = ""
+        try:
+            if self._proc.stdin:
+                self._proc.stdin.close()
+            if self._proc.stderr:
+                stderr_out = self._proc.stderr.read().decode("utf-8", errors="replace")
+            ret = self._proc.wait()
+        finally:
+            self._proc = None
+
+        if exc_type is None and ret != 0:
+            raise RuntimeError(f"FFmpeg exited with code {ret}:\n{stderr_out}")
+EOF
+
+cat <<'EOF' > guitar-chord-walk/chordwalk/cli.py
+"""Command-line interface for generating vertical guitar chord walk videos."""
+
+from __future__ import annotations
+
+import argparse
+import tempfile
+import time
+from pathlib import Path
+from typing import Optional, Sequence
+
+from .audio import render_walk_audio_wav
+from .easing import WalkTimeline
+from .encoder import FFmpegEncoder
+from .music import (
+    CHORD_FORMULAS,
+    DEFAULT_TUNING_STR,
+    STRING_GROUPS,
+    build_chord_walk,
+)
+from .renderer import ChordWalkRenderer
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="generate.py",
+        description="Generate vertical 9:16 guitar chord walk videos on CPU (Pillow + NumPy + FFmpeg).",
+    )
+    p.add_argument("--root", default="C", help="Root note (e.g. C, F#, Bb) or 'auto' (default: C)")
+    p.add_argument(
+        "--quality",
+        default="maj7",
+        help=f"Chord quality {list(CHORD_FORMULAS.keys())} or 'auto' (default: maj7)",
+    )
+    p.add_argument(
+        "--voicing",
+        default="drop2",
+        choices=["drop2", "drop3", "auto"],
+        help="Voicing family (default: drop2)",
+    )
+    p.add_argument(
+        "--string-group",
+        default="A-D-G-B",
+        help="4-string group (e.g. E-A-D-G, A-D-G-B, D-G-B-E, E-D-G-B, A-G-B-E) or 'auto'",
+    )
+    p.add_argument(
+        "--tuning",
+        default=DEFAULT_TUNING_STR,
+        help=f"6-string tuning low-to-high (default: {DEFAULT_TUNING_STR})",
+    )
+    p.add_argument(
+        "--direction",
+        default="asc",
+        choices=["asc", "desc"],
+        help="Walk direction along the neck (default: asc)",
+    )
+    p.add_argument(
+        "--octave-up",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Include 'Shape 1 - Octave Up' step when it fits on the neck (default: true)",
+    )
+    p.add_argument(
+        "--return-start",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Return to the starting shape at the end of the walk (default: true)",
+    )
+    p.add_argument(
+        "--step-duration",
+        type=float,
+        default=1.25,
+        help="Seconds per chord step (default: 1.25; overridden if --bpm is set)",
+    )
+    p.add_argument(
+        "--bpm",
+        type=float,
+        default=None,
+        help="Optional tempo in BPM (maps 2 beats per chord step)",
+    )
+    p.add_argument(
+        "--transition-ratio",
+        type=float,
+        default=0.42,
+        help="Fraction of each step used for smooth cubic glide (default: 0.42)",
+    )
+    p.add_argument("--fps", type=int, default=30, help="Frames per second (default: 30)")
+    p.add_argument("--width", type=int, default=1080, help="Video width in px (default: 1080)")
+    p.add_argument("--height", type=int, default=1920, help="Video height in px (default: 1920)")
+    p.add_argument("--preset", default="fast", help="FFmpeg libx264 preset (default: fast)")
+    p.add_argument("--crf", type=int, default=18, help="FFmpeg libx264 CRF quality (default: 18)")
+    p.add_argument("--seed", type=int, default=42, help="Seed for auto selection & wood grain (default: 42)")
+    p.add_argument("--out", default="out.mp4", help="Output MP4 file path (default: out.mp4)")
+    p.add_argument(
+        "--audio",
+        action="store_true",
+        help="Synthesize plucked chord audio (NumPy Karplus-Strong) and mux into MP4",
+    )
+    p.add_argument(
+        "--preview-frame",
+        default=None,
+        help="Optional PNG path to save a single preview frame",
+    )
+    p.add_argument(
+        "--preview-step",
+        type=int,
+        default=0,
+        help="Step index to capture when using --preview-frame (default: 0)",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the generated chord walk table and exit",
+    )
+    p.add_argument(
+        "--list",
+        action="store_true",
+        help="List supported chord qualities, voicings, and string groups",
+    )
+    return p
+
+
+def _print_walk_summary(walk) -> None:
+    print(f"Chord Walk : {walk.chord_name} | {walk.voicing_label} | Strings {walk.string_group_name}")
+    print(f"Tuning     : {walk.tuning.label} | Direction: {walk.direction} | Seed: {walk.seed}")
+    print("-" * 72)
+    print(f"{'#':<3} {'Label':<22} {'Tab':<16} {'Notes':<16} {'Roles'}")
+    print("-" * 72)
+    for idx, step in enumerate(walk.steps, start=1):
+        print(
+            f"{idx:<3} {step.shape_label:<22} {step.tab_string(walk.tuning.num_strings):<16} "
+            f"{' '.join(step.note_names):<16} {'-'.join(step.roles)}"
+        )
+    print("-" * 72)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.list:
+        print("Supported chord qualities:", ", ".join(CHORD_FORMULAS.keys()))
+        print("Supported voicings:")
+        for v_type, groups in STRING_GROUPS.items():
+            print(f"  {v_type}: {', '.join(groups.keys())}")
+        return 0
+
+    step_duration = args.step_duration
+    if args.bpm is not None:
+        if args.bpm <= 0:
+            parser.error("--bpm must be > 0")
+        step_duration = 120.0 / args.bpm
+
+    walk = build_chord_walk(
+        root=args.root,
+        quality=args.quality,
+        voicing_type=args.voicing,
+        string_group=args.string_group,
+        tuning_str=args.tuning,
+        direction=args.direction,
+        octave_up=args.octave_up,
+        return_start=args.return_start,
+        max_fret=24,
+        seed=args.seed,
+    )
+
+    _print_walk_summary(walk)
+
+    if args.dry_run:
+        return 0
+
+    timeline = WalkTimeline(
+        num_steps=len(walk.steps),
+        step_duration=step_duration,
+        fps=args.fps,
+        transition_ratio=args.transition_ratio,
+        lead_in_hold=0.30,
+    )
+
+    t0 = time.perf_counter()
+    print(f"Pre-rendering backdrop, wood-grain neck, sprites & cards ({args.width}x{args.height})...")
+    renderer = ChordWalkRenderer(
+        walk=walk,
+        width=args.width,
+        height=args.height,
+        seed=args.seed,
+    )
+    print(f"Assets ready in {time.perf_counter() - t0:.2f}s.")
+
+    if args.preview_frame:
+        step_idx = max(0, min(len(walk.steps) - 1, args.preview_step))
+        sample_sec = timeline.lead_in_hold + step_idx * timeline.step_duration + timeline.transition_duration + 0.05
+        sample_frame = min(timeline.total_frames - 1, int(round(sample_sec * timeline.fps)))
+        img = renderer.render_frame(timeline.state_at_frame(sample_frame))
+        out_png = Path(args.preview_frame)
+        img.save(out_png)
+        print(f"Saved preview frame (step {step_idx + 1}: {walk.steps[step_idx].shape_label}) -> {out_png}")
+        return 0
+
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    print(
+        f"Rendering {timeline.total_frames} frames ({timeline.total_duration:.2f}s @ {args.fps} fps) -> {out_path}"
+    )
+
+    t_render = time.perf_counter()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        wav_path: Optional[Path] = None
+        if args.audio:
+            wav_path = render_walk_audio_wav(walk, timeline, Path(tmpdir) / "walk.wav")
+            print(f"Synthesized plucked guitar audio -> {wav_path.name}")
+
+        with FFmpegEncoder(
+            out_path=out_path,
+            width=args.width,
+            height=args.height,
+            fps=args.fps,
+            preset=args.preset,
+            crf=args.crf,
+            audio_path=wav_path,
+        ) as enc:
+            for idx in range(timeline.total_frames):
+                state = timeline.state_at_frame(idx)
+                frame = renderer.render_frame(state)
+                enc.write_frame(frame)
+                if (idx + 1) % max(1, args.fps) == 0 or (idx + 1) == timeline.total_frames:
+                    pct = 100.0 * (idx + 1) / timeline.total_frames
+                    elapsed = time.perf_counter() - t_render
+                    rate = (idx + 1) / max(1e-6, elapsed)
+                    print(f"\r  Progress: {idx + 1}/{timeline.total_frames} ({pct:5.1f}%) | {rate:.1f} fps", end="", flush=True)
+
+    total_sec = time.perf_counter() - t_render
+    print(f"\nDone! Encoded {out_path} in {total_sec:.2f}s.")
+    return 0
+EOF
+
+chmod +x guitar-chord-walk/generate.py
+python3 -m zipfile -c guitar-chord-walk.zip guitar-chord-walk
+ls -lh guitar-chord-walk.zip
+```
+
+*(Note: If you're on native Windows PowerShell rather than Git Bash/WSL, you can either run that inside WSL/Git Bash, or once the folder is created run `Compress-Archive -Path guitar-chord-walk -DestinationPath guitar-chord-walk.zip -Force`.)*
